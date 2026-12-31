@@ -2074,7 +2074,7 @@ TEST_CASE("Sub-stepping contract: the damper's fields of invalid_field and the a
 
 namespace {
 
-/// h12's board cluster (63c51c1's verification): one 1-mode bank (1 kg, 1 kg/s, 1e6 N/m) with room
+/// h12's board cluster (99b11c3's verification): one 1-mode bank (1 kg, 1 kg/s, 1e6 N/m) with room
 /// for another bank, two groups and twice a rig's strings, on an arena of its own so that it can be
 /// initialized again (init() after the arena's reset()).
 struct Board {
@@ -2205,7 +2205,7 @@ void unchanged(const Released& r, const Board& a, int fast0) {
 
 }  // namespace
 
-// The verification of 63c51c1 (its probe h12) found prepare() taking string lists that were no
+// The verification of 99b11c3 (its probe h12) found prepare() taking string lists that were no
 // longer its own, and crashing on a group whose init() had failed. Each case below is one of h12's
 // modes: a StringKey-shaped rig (C6, unison 3, K = 2, damped and not) whose host released its group
 // (the host's init()), a board cluster a that adds the group and attaches the fast strings 0 .. 5
@@ -2469,12 +2469,12 @@ TEST_CASE("Sub-stepping contract: prepare() puts the records of the groups it ta
 
 // A fast side whose step would step one of its parts twice is refused by prepare(), changing
 // nothing: the fast cluster holding one string twice (its add_string takes a string again; the attach
-// of the string's other index refuses since 74ae2c4's verification, as a list holds a string once), a
+// of the string's other index refuses since 3b6cd43's verification, as a list holds a string once), a
 // fast string that is also a host-rate string of the host, the hammer that is also a bank of the host,
 // a fast string's own bank that is also a bank of the host; with the part once, the host prepares.
 // Found by the configuration fuzz (test_substep_fuzz): with the string twice, prepare() took the
 // group, whose step advanced the string twice per sub-step, and T3 failed at 2.9e-7; the string's
-// bank by the verification of da70bfd (its probe h14: taken, the board diverged to 8e15 of its peak).
+// bank by the verification of 253a2ee (its probe h14: taken, the board diverged to 8e15 of its peak).
 // C6, unison 2 (room for a fifth string in the group), K = 2, damped and not.
 TEST_CASE("Sub-stepping contract: prepare() refuses a fast part stepped twice", "[substep][contract][list]") {
   for (const bool damped : {true, false}) {
@@ -2521,7 +2521,7 @@ TEST_CASE("Sub-stepping contract: prepare() refuses a fast part stepped twice", 
   }
 }
 
-// The verification of da70bfd (its probe h13) found prepare() taking a list another cluster had built
+// The verification of 253a2ee (its probe h13) found prepare() taking a list another cluster had built
 // with attaches of its own when that cluster's numbering matched (the same fast strings attached in the
 // same order on a board cluster laid out alike): substep_check() knew an entry only by values another
 // attach reproduces (its host index, record and fast string). An entry records the cluster that made it
@@ -2614,7 +2614,7 @@ bdsm::Status build_host_again(Rig<double>& x, bdsm::HeapArena& arena, bool rever
 
 }  // namespace
 
-// The verification of da70bfd (its probe h22) found a key's host built again while the key rang (its
+// The verification of 253a2ee (its probe h22) found a key's host built again while the key rang (its
 // init() on a fresh arena, the same parts attached again, prepare(): nothing physical changed) moving
 // every string: each attach started its entry at rest, so the modes, held relative to the held flow,
 // were taken relative to 0 and each mode jumped by c_n (v_b - vhat). A string's held state is the
@@ -2700,7 +2700,7 @@ TEST_CASE("Sub-stepping contract: a host built again while its key rings steps o
   CHECK(worst_board <= 1e-14);
 }
 
-// Mutant N10 of the verification of da70bfd (substep_check() without its refusal of a fast cluster
+// Mutant N10 of the verification of 253a2ee (substep_check() without its refusal of a fast cluster
 // another host holds) passed every test but fuzz-full. A second group initialized on the fast cluster b
 // holds through its group (the group's init() is allowed: it is free), added by a with every fast
 // string attached: a's prepare() refuses, changing nothing, and b keeps stepping its group bit for bit
@@ -2735,7 +2735,7 @@ TEST_CASE("Sub-stepping contract: prepare() refuses a group on a fast cluster an
   }
 }
 
-// Mutant N13 of the verification of da70bfd (substep_shared() without its loop over the other groups'
+// Mutant N13 of the verification of 253a2ee (substep_shared() without its loop over the other groups'
 // fast parts) passed every test, fuzz-full included: two groups whose fast clusters share a part, added
 // to one host. z's fast cluster is built again on x's hammer (case 1) or with x's fast string 0 (case 2),
 // z's group initialized again on it; a adds both groups and attaches every fast string of each: its
@@ -3052,7 +3052,7 @@ Three three(Rebuilt& x, Rebuilt& y, Rebuilt& z, int steps) {
 
 }  // namespace
 
-// The verification of 74ae2c4 (its probe h23) found add_substep_string accepting a string the list
+// The verification of 3b6cd43 (its probe h23) found add_substep_string accepting a string the list
 // already held under another fast index: a fast cluster that holds the string twice (add_string takes
 // a part twice), or one whose init() numbered its strings anew after the first attach. prepare()
 // refused that list, but both of the string's entries stayed past the list's end when it was emptied;
@@ -3071,7 +3071,7 @@ Three three(Rebuilt& x, Rebuilt& y, Rebuilt& z, int steps) {
 // peak (the strings' modal velocities to 1e-12), with T3 (measured: undamped and at K = 1 bit for
 // bit; damped at K = 2 and 4 the board 5.7e-16 and 8.5e-16, the strings 1.2e-14 and 7.6e-14, the
 // rounding of the prepare() that builds the fast side's tables again; T3 2.9e-16 at worst). Against
-// 74ae2c4's core all 24 configurations fail: the attach returned 1, and with h attached first the
+// 3b6cd43's core all 24 configurations fail: the attach returned 1, and with h attached first the
 // string v took the copy, its board departing from the twin's at every step.
 TEST_CASE("Sub-stepping contract: an attach of a string the list holds under another index is refused",
           "[substep][contract][list]") {
@@ -3137,7 +3137,7 @@ TEST_CASE("Sub-stepping contract: an attach of a string the list holds under ano
   CHECK(worst_board <= 1e-14);
 }
 
-// The verification of 74ae2c4 (its probe h24) found add_substep_string overwriting the held state of a
+// The verification of 3b6cd43 (its probe h24) found add_substep_string overwriting the held state of a
 // string the fast cluster still held: when every entry past the list's end was the entry of such a
 // string (the fast cluster then holding more than kMaxStrings strings, so that no list of it can be
 // prepared), a string new to the group took the end's entry, and that string's held state was lost for
@@ -3149,7 +3149,7 @@ TEST_CASE("Sub-stepping contract: an attach of a string the list holds under ano
 // changing nothing (the two left are v's and h's); prepare() refuses; the board's init(), the fast
 // cluster as the rig's, v and h attached in either order: their own held states bit for bit, the board
 // bit for bit as the twin's without W5's attach, and the untouched twin's as in the case above (the
-// same numbers), with T3. Against 74ae2c4's core all 12 configurations fail: W5's attach returned 4
+// same numbers), with T3. Against 3b6cd43's core all 12 configurations fail: W5's attach returned 4
 // and took v's entry, and v then stepped from rest, its board departing from the twin's at every step.
 TEST_CASE(
     "Sub-stepping contract: an attach that needs the entry of a string the fast cluster holds is refused",

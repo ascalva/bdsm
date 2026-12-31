@@ -5,9 +5,9 @@ listen to. Newest first. Machine for all numbers: Apple M2 Pro, macOS 27, Apple 
 48 kHz unless noted.
 
 `main` holds M0-M2 and the fixes from four adversarial review rounds: PR #1, squash-merged
-on 2026-12-01 as f66ec78, whose GitHub Actions run on `main` passed. M3 is in progress. Its work
+on 2026-12-01 as 5c1006a, whose GitHub Actions run on `main` passed. M3 is in progress. Its work
 collected on `milestone/m3` until 2026-12-19, when you had it merged into `main` (PR #8, merge
-commit 4def224); since then each sub-step is a short-lived branch from `main`, merged once CI is
+commit f08395f); since then each sub-step is a short-lived branch from `main`, merged once CI is
 green (your words: "i don't like long living feature branches"). The repository,
 `ascalva/bdsm` on GitHub, is public since 2026-12-05.
 
@@ -15,7 +15,7 @@ green (your words: "i don't like long living feature branches"). The repository,
 
 ## M3 Piano v0 — in progress
 
-Branch `milestone/m3`, from `main` at f66ec78, until it merged into `main` on 2026-12-19 (PR #8);
+Branch `milestone/m3`, from `main` at 5c1006a, until it merged into `main` on 2026-12-19 (PR #8);
 since then, short-lived branches from `main`. DESIGN.md scope: 88 keys with unisons,
 dampers and pedals, an explicit bridge on the analytic orthotropic board stand-in with the
 strings coupled at their landing points, case noise, MIDI, the BDSM Piano plugin (VST3, AU,
@@ -56,13 +56,13 @@ layout, the control layer, the engine facade and BDSM Piano, the floating-point 
 stand-in (I5), the safety limiter (I8), the two-axis bridge with its high-band elements (A1), the
 Python piano scenes (I4), the case bank with the action impactors (I7) and the high-band FDN tail
 (I6), the control-rate host update service (A2), the dampers (A3; physical dampers everywhere,
-decided 2026-12-06, made faster and cleaned up in fc9d172) and the wiring of the stand-in and the
-FDN into the bridge (1b1c45e). Decided 2026-12-06: the board's full modal set up to the top of the
+decided 2026-12-06, made faster and cleaned up in 1440b96) and the wiring of the stand-in and the
+FDN into the bridge (2c11197). Decided 2026-12-06: the board's full modal set up to the top of the
 audio band replaces the high-band elements and the FDN (ADR-0002 question 6), and multi-core and
 SIMD work comes forward from M11 (ADR-0003). ADR-0003's questions 1-11 were answered on 2026-12-07,
 every Level 1 (rounding-order) change gated on measured accuracy, and its question 12 the same day
 ("and i accept q12"), which accepted it. Decided 2026-12-07: the whole audio path in double (open
-question 23; ADR-0003 carries its DESIGN.md text; the switch, `m3/double`, merged as 80610cb, and
+question 23; ADR-0003 carries its DESIGN.md text; the switch, `m3/double`, merged as 2ef2ab9, and
 its benchmark baseline in double committed on 2026-12-11). The board's own ADR-0004 was
 approved the same day ("approve adr-0004"), which accepted it. A4 and A5 follow ADR-0003's order
 of work (its 9.1: A4 after P3, A5 after A4 and P2; amended on 2026-12-22, your order: A5's builder
@@ -70,48 +70,48 @@ starts now, before A4 and P2, for offline renders on the serial step, and A4, P2
 land before the piano runs on the parallel step or plays live); A6 (top-octave sub-stepping, `m3/substep`) was
 reviewed on 2026-12-08 ("install llvm again, all twelve approved, continue": every decision of the
 review brief as recommended; its entry below): the approved ADR-0001 and ADR-0002 texts are in, the
-four checks before the merge are done, and it merged into `milestone/m3` on 2026-12-11 as 5e552aa
+four checks before the merge are done, and it merged into `milestone/m3` on 2026-12-11 as 8ebbf03
 (PR #2; GitHub CI's first run on A6: every job that ran passed, Linux clang-18 and g++-14, clang-20
 rtsan, clang-tidy 18 included, and the two macOS arm64 jobs never started, GitHub's capacity).
 ADR-0003's P1 has begun: P1.1a and P1.1b on their branches (artifacts/m3/p1/P1-plan.md). P5a, the
 SIMD layer and the string kernels written for double (the engine's first step, open question 26),
-merged into `milestone/m3` as 190be64 (PR #4; its entry below). P5b, the rest of ADR-0003 6.3
+merged into `milestone/m3` as 7d93a24 (PR #4; its entry below). P5b, the rest of ADR-0003 6.3
 (the block layout with its strided per-string accessors, four-slot padding, the negated columns, the
-board's eight-port dot blocks), merged as b3aa86e (PR #5; its entry below), after your
+board's eight-port dot blocks), merged as 677f8d3 (PR #5; its entry below), after your
 decisions of 2026-12-13 (its Level-1 step of signed zeros approved) and your approval of
 ADR-0003's wording on 2026-12-14. P5b's follow-up (`m3/p5-idle`, its entry below) brings the A6
 idle path on layout strings back below P5a's time at Level 0, with explicit kernels; its
 verification's round 1 found no defect in the code: back for review. P3 has begun (question
 29): P3.1, the check's harness (Leg B's tools, T21's scene library of 27 scenes, the records and
-the lockstep driver), merged into `main` as aaa1f50 (PR #9; its entry below); P3.2, the executor
-and the job protocol on synthetic jobs, merged as 90fec46 (PR #10; its entry below). The code
+the lockstep driver), merged into `main` as 327e57c (PR #9; its entry below); P3.2, the executor
+and the job protocol on synthetic jobs, merged as 775d617 (PR #10; its entry below). The code
 documentation standard after mind palace (`docs/CODE-DOCS.md`, PR #11) and the explicit test
 tolerances (PR #12) are on `main` too, and the core files P3.3 builds on are documented to the
 standard (its entry below). P3.3, P3.5's range kernels and P6's plan run in parallel from here
 (your OK of 2026-12-20). P6's plan is decided (open question 30, 2026-12-20: every question as
 recommended but 11's sessions, which run with Spotlight left on), and its ADR-0003 note is in:
 5.2's P6 note, with DESIGN.md L547, L570 (T5) and L731 and CLAUDE.md's "Audio path" line as
-approved. P6.0 sets macOS 11.0 as every target's deployment target, merged as 5a48ae3 (PR #16;
+approved. P6.0 sets macOS 11.0 as every target's deployment target, merged as 4045afb (PR #16;
 its entry below), and a second note (5.6 and risk 17 on that target, 7.5's conditions for P3's own
-session) merged as 663ea87 (PR #17). P3.5's range kernels (their entry below) merged as 86f4814
+session) merged as 5818c92 (PR #17). P3.5's range kernels (their entry below) merged as ccf96be
 (PR #18), after three adversarial rounds: the first found three defects in the code and three in
 the write-up, the second one in the code (the tests) and two in the write-up, the third two in the
 code (the tests) and two in the write-up (one a nit), all fixed on the branch. P6.1, the block pool
-and the non-real-time pool on synthetic jobs (its entry below), merged as a14b247 (PR #20) after its
+and the non-real-time pool on synthetic jobs (its entry below), merged as ca97b8a (PR #20) after its
 one check and CI's first run, which failed three of the pool's cases on CI's runners, none by a bit
 (the rest rule on Linux, then stated, exact since P6.2; a race on the 3-vCPU macOS runner). P6.2, the
-real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). P6.3, that pool's
-workgroups on macOS, its own and the host's (its entry below), merged as 33628ff (PR #28). P6.4, the engine's
-facade on an executor, with StubPiano's keys as its first job (its entry below), merged as 4edf157 (PR #31). P6.5,
+real-time pool on synthetic jobs (its entry below), merged as 5e2dca7 (PR #23). P6.3, that pool's
+workgroups on macOS, its own and the host's (its entry below), merged as b70a991 (PR #28). P6.4, the engine's
+facade on an executor, with StubPiano's keys as its first job (its entry below), merged as 47c8061 (PR #31). P6.5,
 the plug-in's worker pool: BDSM Piano plays the stub's keys on several threads (its entry below), merged as
-98f7e7d (PR #33). P6.6, bdsmcore's keys on threads and `bdsmrender --threads` (its entry below), merged as
-8b2bc17 (PR #36). P6.7, the program for the pools' measurement night (its entry below), merged as
-886a4ca (PR #35); its second program, who takes which unit of a job (its entry below; PR #37), merged with
+81bae84 (PR #33). P6.6, bdsmcore's keys on threads and `bdsmrender --threads` (its entry below), merged as
+4d10a5e (PR #36). P6.7, the program for the pools' measurement night (its entry below), merged as
+4c48e1b (PR #35); its second program, who takes which unit of a job (its entry below; PR #37), merged with
 P6.8. P6.8, the exit: the validators with the plug-in's threads on, the pools' random lives in the nightly, and
-P6 item by item (its entry below), merged as bd4b463 (PR #44). What the measurement night said of the pools is
+P6 item by item (its entry below), merged as 5b95d94 (PR #44). What the measurement night said of the pools is
 P6's closing entry (below). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
-224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
+41c9bad (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
 of a zero, T21's coverage on small runners, the ASan build's memory, and a bound in P6.1's fork
 case); its adversarial round 1 found no defect in the job
 path and two in the checks (Leg B blind to the assemblies' outputs in double, and its exit status
@@ -122,31 +122,31 @@ defects in one batch too. Round 3 found none in the job path either, and two in 
 (several solver ports on one bank port, and a bound assembly's calls with new buffers, which no
 check took), fixed with its write-up defects in one batch too. P3.4, the board's passes
 in mode and port ranges, the sub-stepped groups as units of the job and the outputs trailing the cluster
-(its entry below), merged as c859f4d (PR #27) after three adversarial rounds, none of which found a defect in
+(its entry below), merged as 050dd7b (PR #27) after three adversarial rounds, none of which found a defect in
 the job path. P3.5, strings as units of the job, split strings and several clusters in one job (its entry
-below), merged as cd0c1df (PR #29) after two rounds. P3.6, the exit (every scene at every P under every
+below), merged as f7e2f88 (PR #29) after two rounds. P3.6, the exit (every scene at every P under every
 policy, random clusters and the configuration fuzz on threads, the threaded runner; its entry below), merged as
-38d15c4 (PR #34): no difference anywhere.
-P2, ADR-0003's live set (hammers at rest leave the step, bit for bit; its entry below), merged as f7f6788
+ec0a184 (PR #34): no difference anywhere.
+P2, ADR-0003's live set (hammers at rest leave the step, bit for bit; its entry below), merged as f9b9f08
 (PR #42): 88 hammers cost what the struck ones cost.
 The quiet keys (a sub-stepped key that nothing touches takes a shorter step, bit for bit) and A4 (a piano that is not played
-goes to sleep, as a whole), merged as d4f9d0e (PR #53; their entries below): the whole piano takes half the time it took, four
+goes to sleep, as a whole), merged as 34dbed8 (PR #53; their entries below): the whole piano takes half the time it took, four
 threads compute it faster than it is heard but for the strike of a loud chord, and a piano that nobody plays costs nothing.
 ADR-0016's step, from `m3/a-touch-in-its-string` (its entry below): what a hammer or a damper does is worked out with its string alone, and the
 bridge after it. The strike of a loud chord takes half the time on four threads, a pedal movement a third on one, and the top octave
 comes closer to a real string's.
 The dampers press on two points of their strings, from `m3/second-damper-port` (its entry below): a damped partial now dies within 3%, in the
 median, of the time that the felt gives it (7.5% before). The piano at rest costs a quarter more for it, until its dampers go in blocks (ADR-0017).
-The full soundboard of ADR-0004 (its two parts, the ports, the modes' roles and the glue line, entries below), merged as 1f35580
-(PR #74) and 4d49e2c (PR #78): every mode up to 21.6 kHz, and for each of the 236 strings a place of its own on the bridge. Offline
+The full soundboard of ADR-0004 (its two parts, the ports, the modes' roles and the glue line, entries below), merged as a2bf46c
+(PR #74) and 87d3470 (PR #78): every mode up to 21.6 kHz, and for each of the 236 strings a place of its own on the bridge. Offline
 renders can use it (`"board": {"model": "full"}`), at two to three minutes for a second of sound; the simple board stays the default.
 With PR #74 the whole piano can also run through jobs, for the thread benchmark; nothing uses that path by default yet.
 The whole piano has begun ahead of ADR-0003's order of work, for offline renders (your OK of 2026-12-22): A5,
-all 88 keys on one soundboard on the serial step (its entry below), merged as 9d99861 (PR #38). A7's first
-half, the piano from Python and `bdsmrender` with its first renders (its entry below), merged as 5b92c23
+all 88 keys on one soundboard on the serial step (its entry below), merged as 8a6685a (PR #38). A7's first
+half, the piano from Python and `bdsmrender` with its first renders (its entry below), merged as 1cc2f1c
 (PR #40). Its second half, T3, T6, T7 and T9 on the whole piano (its entry below), is built on `m3/a7-tests`
 (PR #41): all pass, T9 with 20 dB for C3's second partial, as decided on 2026-12-23. A6 took the dampers'
-cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
+cleanup (merge 2eebaae) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
 mutants it left alive are killed; its second's (a commit or prepare() made on the fast cluster
@@ -163,11 +163,11 @@ fuzz; its seventh's (a list another cluster built with the same numbering, and a
 that jumped) is fixed, its fuzz's K = 1 item explained and settled, and its test gaps closed; its
 eighth's (an attach of a string its list already held, and an attach that overwrote the entry of a
 string the fast cluster still held) are fixed, and its fuzz checks every sequence. `m3/substep` is
-up to date with `milestone/m3` at 49fbec3 (its first entry below): A6 runs in double by default, its
+up to date with `milestone/m3` at 4884db8 (its first entry below): A6 runs in double by default, its
 benchmarks on `bdsm::sample_t` and its tests that hard-coded float in double and float; rtsan had not
 run on that merge (no Homebrew LLVM then; with it reinstalled, 444/444 in the review's checks).
 Decided 2026-12-07: Windows is dropped (open question 24). GitHub CI was green on every job at
-0306050. From bd14aaf to ab035f8 only its two Windows jobs failed (open question 24); three macOS
+86e8d14. From 0e3cfa9 to 2b95c0a only its two Windows jobs failed (open question 24); three macOS
 jobs in those runs never started ("not acquired by Runner", GitHub's macOS capacity). CI has had no
 Windows job since open question 24.
 
@@ -191,6 +191,14 @@ for microphones and lid are a new step M4b right after it.
 
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
+
+### Every commit has another number since 30 December 2026 — PR #170
+
+The messages of the commits were changed that day, and nothing else. A commit's number is made from everything in it, its message too, so all numbers are
+others than before. Files, authors, dates and the order of the commits are what they were; merges that were made on GitHub's pages are no longer signed by GitHub.
+
+Every number in these documents, in the comments of the code and in the scripts is a new one. The pages of pull requests #1 to #169 go on showing the commits as
+they were, with their old numbers. A clone from before that day no longer fits: clone again.
 
 ### BDSM Piano has another window: six parts, each a figure that the piano itself draws — PR #167
 
@@ -654,9 +662,9 @@ without the one that they cannot change and with one for what pushes there. In t
 them: with nothing pulling any more, the energy of board and strings falls in each of 1,460 blocks for four kinds of strings, ten times as hard along themselves
 as across; beside the tests' plain board, which solves the loop sample by sample, the moves agree to 3e-12 of the largest and the forces to 5e-10 N of 170.
 
-**Tests** on this Mac at 7619af78: 1,777 of the core's passed, 306 of them with threads of their own, and one skipped itself; 1,732 of Python's passed, with 5
+**Tests** on this Mac at ec3b5f94: 1,777 of the core's passed, 306 of them with threads of their own, and one skipped itself; 1,732 of Python's passed, with 5
 skipped. New are eleven Python tests and four C++ cases, and a small made-up board with the third direction for both. On GitHub every Linux job is green, and
-Python on the Mac; the other three Mac jobs got no machine, and this Mac's runs stand in for them. Merged on 29 December as 8bf726a3.
+Python on the Mac; the other three Mac jobs got no machine, and this Mac's runs stand in for them. Merged on 29 December as 908299c3.
 
 **Benchmarks:** none; nothing that the piano plays has changed. What the loop costs with 200 points instead of 176 comes with the strings' part.
 
@@ -729,7 +737,7 @@ microphones' filters 97); another tuning is ready after 1.1 s.
 number of threads is also the most that it gets, also when the user sets more; the computed boards no longer play above 48 kHz live, the small one included
 (new); `soundboard` now goes from 0 to 2, and a project keeps the plain value.
 
-**The bundle itself.** Build 3 for you, made from fcd79c74, was played by a small host of ours for 24 minutes on this board: buffers of 64 to 512, 44.1 and
+**The bundle itself.** Build 3 for you, made from 46742db7, was played by a small host of ours for 24 minutes on this board: buffers of 64 to 512, 44.1 and
 48 kHz, rests, and beside a track. The longest buffer in music took 46 % at 128 and 80 with all 88 keys at once. Late were only notes in the first tenth of a
 second after the sound was switched on, and one buffer of 256 when the piano woke after two minutes' sleep. Projects of build 2 open on the board that they
 had, and the simplified and the small live board play them sample for sample as before.
@@ -737,7 +745,7 @@ had, and the simplified and the small live board play them sample for sample as 
 **Not yet:** beside two other busy tracks, and the hour in Live of LF8, which only you can play; a chord in the very first tenth of a second, which may come
 late; the metal in the bass; the concert grand.
 
-**Tests** on this Mac at 18588e33, with the full piano's last part (PR #150) merged in: all 126 of the plug-in's; of the core's 1,824, 1,818 passed, one is
+**Tests** on this Mac at ff3efff5, with the full piano's last part (PR #150) merged in: all 126 of the plug-in's; of the core's 1,824, 1,818 passed, one is
 for debug builds only, and five want the full board's tables of record; of Python's 1,719 passed and 5 were skipped. New are 30 cases: 18 of the full piano
 behind the plug-in's interface (against the engine's own piano bit for bit, whatever the blocks and threads; a buffer at once; a change in the middle of
 one; refusals; no allocation), one of the look ahead, one without allocation, and ten of the plug-in (which table is taken, what plays without one, what a
@@ -918,7 +926,7 @@ So an instrument can now say so (`Engine::threads_best()`), and "auto" goes on i
 thread is held up, the rules that then send some away for a while stop at the number that the instrument needs (`threads_needed()`, there since the live
 board): of the six, five go on. The pianos there are ask for what they had.
 
-**Tests** on this Mac at 2a580f58 (after it came this entry and one line of a test's helper): 1,691 of the core's 1,692 tests passed and one is for debug
+**Tests** on this Mac at 573780b8 (after it came this entry and one line of a test's helper): 1,691 of the core's 1,692 tests passed and one is for debug
 builds only; all 117 of the plug-in's passed, and 1,718 of Python's, with 5 skipped. New are fourteen cases: the core's hand-over (what is given back, once,
 and before it is freed; a piano that changes while it plays; the microphones' part), the rounds (every page of what is kept and no other, memory that goes
 while the thread reads, its class, a block that others write to), the pool with an instrument that brings memory, and the plug-in with the whole piano. The
@@ -1066,7 +1074,7 @@ up to speed for a buffer before the piano wakes; that comes later.
 one that never sleeps, and that wakes in this very call if it does. Nobody hears it: it is what sleep would have left out, below -110 dBFS.
 `GrandPiano::linger_for()` hands it to the piano on the live board and to every one that takes its place; the plug-in says it anew after each buffer.
 
-**Tests** on this Mac, at 12076a12 (after it came comments and this entry): 1,678 of the core's 1,679 tests passed and one is for debug builds only; all 116
+**Tests** on this Mac, at 54515d42 (after it came comments and this entry): 1,678 of the core's 1,679 tests passed and one is for debug builds only; all 116
 of the plug-in's passed, and 1,718 of Python's, with 5 skipped. New are three cases in the core and one in the plug-in: the time, in a piano alone and in blocks; one
 that never sleeps, and its wake between two control ticks, with the bits of a wake by a note; through a prepare and a change of the piano; on two groups of threads,
 with the bits of one; and what the plug-in asks for, with and without a transport.
@@ -1121,7 +1129,7 @@ Three threads for the strings lose blocks at every new pedal, whichever way, so 
 seconds to build instead of 1.5, and 104 MB instead of 71 (297 instead of 265 with the microphones).
 What one hears is the same but for rounding (5e-15 of the loudest sample). With #132 in as well, three of these runs again: none late, 88, 97 and 91 % at most.
 
-**Tests** on this Mac, on the commit that was merged (718e1a07): 1,675 of the core's 1,676 tests passed and one is for debug builds only; all 115 of the plug-in's
+**Tests** on this Mac, on the commit that was merged (82fa601a): 1,675 of the core's 1,676 tests passed and one is for debug builds only; all 115 of the plug-in's
 passed, and 1,718 of Python's, with 5 skipped. New are 43 cases in the core, 31 in the plug-in and 2 in Python. GitHub's jobs for the plug-in now build only the plug-in and its own
 tests (`plugin_layer`): 50 of the 58 minutes that one of them compiled went into the core's tests, which it never ran, and it may take 60.
 
@@ -1490,7 +1498,7 @@ Nothing changed for the last row, which the busy Mac makes uncertain by more tha
 
 **Tests:** a new case in `test_mic_filters`: blocks of 32, 8, 64 and any length, mixed with single samples and silence, against one sample at
 a time, with strings' ends and without, bit for bit. ctest 1,539 of 1,539, pytest 1,640 passed and 5 skipped, before `main` with the plug-in's
-microphones came in; the two together passed all Linux jobs on GitHub (58be7cb6).
+microphones came in; the two together passed all Linux jobs on GitHub (cd024799).
 
 **The time for a new place, for the Steinway B's own board** (not in PR #130 yet): one core needs 75 to 98 ms while the hand rests and 51 to
 64 ms while it moves, at two places with three patterns each; the least of 25 rounds on the busy Mac. For the plate it was 57 to 100 and 36
@@ -1632,11 +1640,11 @@ On 26 December you chose the soundboard that is computed from its shape and its 
 | the search for the straight ways alone | 1.44 → 0.86 ms at rest, 0.60 → 0.39 ms while the hand moves |
 | the builder's memory | 83 → 91 MB |
 
-**Tests:** ctest whole on the merged tree (`main` with the guard, 7de85ddb): 1,535 passed in 7 and 5 minutes, one skipped as in every release build, warnings as errors; pytest whole: 1,600 passed, 5 skipped. After that came only the documents of PR #123 and the two arrays for the points, with the microphones' 78 Python tests once more; ruff and docs_lint clean. An independent check of the code found nothing wrong for the two pianos, and ten smaller things, which are mended: what a damaged file or an odd outline could do, limits that no test held, and four comments with wrong numbers.
+**Tests:** ctest whole on the merged tree (`main` with the guard, 88218484): 1,535 passed in 7 and 5 minutes, one skipped as in every release build, warnings as errors; pytest whole: 1,600 passed, 5 skipped. After that came only the documents of PR #123 and the two arrays for the points, with the microphones' 78 Python tests once more; ruff and docs_lint clean. An independent check of the code found nothing wrong for the two pianos, and ten smaller things, which are mended: what a damaged file or an odd outline could do, limits that no test held, and four comments with wrong numbers.
 
 **What comes next.** The air is being solved from 3.8 to 4.7 kHz while this is written. Behind it, by themselves, come the piano's two files for the board with crown and steel, the numbers for that stretch, the size of the files and the time for a place; then the air of the concert grand, which takes about a day.
 
-### The first build to play by hand — `main` at 7de85ddb, 27 December
+### The first build to play by hand — `main` at 88218484, 27 December
 
 The plug-in as VST3, as Audio Unit and as a program by itself, with the simplified soundboard, a page of plain words and a prelude by Bach for someone without
 a piano keyboard at hand. Tried on the M2 Pro: the VST3 itself, loaded by a small host of ours, in time on a real-time thread, with four threads at 48 kHz,
@@ -2613,7 +2621,7 @@ limit 3. `DamperKeySpec::two_points` false gives the one point. No contract chan
 **A pass for four ports.** A damped string has four ports now, and strings of four took two passes over their modes, since none had existed. They
 take the one combined pass of the others now, with the same bits.
 
-**What it costs.** One core of the M2 Pro at 48 kHz, `main` a21c223 against this branch, the fastest of four rounds in turns:
+**What it costs.** One core of the M2 Pro at 48 kHz, `main` bbe05e8 against this branch, the fastest of four rounds in turns:
 
 | µs per sample | before | now |
 | --- | --- | --- |
@@ -2716,7 +2724,7 @@ to wait for its tail; now it does not, which saves 12% in blocks of 16.
 
 ### The night to 25 December: the pools' long tests, and a check that asked too much of float — on `m3/nightly-finds`
 
-The nightly ran at 8e55572, for the first time with the pools' random lives at length, the full comparison with the frozen
+The nightly ran at 2cf5acf, for the first time with the pools' random lives at length, the full comparison with the frozen
 reference and the jobs in more chosen orders. All of these passed: 2000 lives of each pool and 300 s of a plug-in
 instance's (8 minutes together), 42 scenes at full length with 2 seeds in 8 parts (8 to 14 minutes each), 40 million turns
 of the protocol (3.5 minutes) and the scenes in 8 drawn orders (70 to 234 s a quarter).
@@ -2754,7 +2762,7 @@ is mended in place: its first eight bytes become `BDSMTAB` and a zero byte, its 
 from there, so that the check still holds it against a commit.
 
 **The same bits.** T21's 42 scenes, in double and in single precision, each with and without flush-to-zero, give the same values as `main` before
-(8e55572): 168 runs, every public value hashed after every sample, and none differs. The nine reference takes are the same files, bit
+(2cf5acf): 168 runs, every public value hashed after every sample, and none differs. The nine reference takes are the same files, bit
 for bit, and the live step agrees with the frozen one.
 
 **Tests,** release preset: C++ 1151 of 1151, the comparison with the frozen reference and the mutants among them; Python 1052 passed, 5
@@ -2771,7 +2779,7 @@ skipped, 1 deselected.
 
 ### CI: as many tests at once as the runner has cores (2026-12-24) — on `m3/ci-one-test-a-core`
 
-`main` at 9c98563 was red in one job. Under RealtimeSanitizer the live set's two runs over T21's library met their limit of
+`main` at 2b38de2 was red in one job. Under RealtimeSanitizer the live set's two runs over T21's library met their limit of
 20 minutes, with every line of their report good so far; on other runners they had taken 10 and 13. The test presets start
 eight tests at once, which suits the M2 Pro, and a runner has four cores (a Mac three). So each test took about twice the
 time it needs, and its limit counts the time on the clock.
@@ -2838,7 +2846,7 @@ and 6.9 on the simple one, from 0.5 to 1.6 kHz by 6.2 and 6.3. (`artifacts/m3/fu
 **Renders to listen to**, dry, simple board and full board at one gain: `artifacts/m3/full-board/takes/bach_simple.wav`,
 `bach_full.wav`, `c4_ff_*.wav`, `t19_dense_*.wav`.
 
-**Checked** on `main` of 24 December (ad59bb6, with ADR-0016's step, PR #76) and the full board of PR #74, for the glue line and
+**Checked** on `main` of 24 December (a95dcd9, with ADR-0016's step, PR #76) and the full board of PR #74, for the glue line and
 this together: ctest 1,151 of 1,151, pytest 1,052 passed, 5 skipped and one left out as slow. The treble gate now asks strings with the partial that this
 step adds, as the piano has them: on the table of record they lose 0.992 to 1.008 of what is right to the board, and their pitch
 is right within 0.038 cent, at 44.1, 48 and 96 kHz. The levels, sounds and times above are from before that step; its own entry says how much it
@@ -2986,7 +2994,7 @@ generator's own tests found one thing more: lengths measured on a piano scatter 
 half a millimetre of the strings' ends followed the scatter, to and fro 28 times and with radii down to 6 cm. It passes by them
 now as far as they scatter, which gives it a bridge's shape, and it goes 14 mm past the outermost string.
 
-**Checked** on `main` of 24 December (d4f9d0e: the quiet keys, the piano's final data), for the port count, the roles and this
+**Checked** on `main` of 24 December (34dbed8: the quiet keys, the piano's final data), for the port count, the roles and this
 together: ctest 1,108 of 1,108, pytest 1,013 passed and 5 skipped. *Level 0:* the 168 runs of T21's scenes and the 17 reference renders have the same
 bits before the port count's step and after this one.
 
@@ -3097,7 +3105,7 @@ piano on the full board comes next.
 ### The nine reference takes on the final data — on `m3/reference-takes` (PR #72)
 
 All changes of the piano's data are on `main` (PRs #57, #60 and #67 to #69), so the takes that it is judged by are rendered once
-more, from ec9e596. They lie in `artifacts/m3/piano/` on the Mac that made them, each as MIDI, WAV (48 kHz, 24 bit, dry: no reverb and
+more, from 1947e36. They lie in `artifacts/m3/piano/` on the Mac that made them, each as MIDI, WAV (48 kHz, 24 bit, dry: no reverb and
 no filter), spectrogram and numbers, with an `INDEX.md`. The takes of the first data are beside them in `old-data/`.
 
 | Take | LUFS | On the first data, at today's gain | Peak before the limiter, dBFS |
@@ -3376,7 +3384,7 @@ pytest have nothing to say about it. Checked by independent readers in three rou
 answered on the same day, "i approve the remaining decisions": questions 1 and 2 as recommended. Question 3, what gives way first in
 milestone 4's live playing, waits until both can be heard. Documents only: no code; ctest and pytest have nothing to say about it.
 Checked by independent readers in two rounds. Evidence: `artifacts/adr0017/` (gitignored), with an `INDEX.md`; the prototype takes over
-the engine's whole piano (`main` f335858 with ADR-0016's patch) and carries on in the new form.
+the engine's whole piano (`main` 423079e with ADR-0016's patch) and carries on in the new form.
 
 - **Strings in blocks (question 1).** A string that no hammer touches runs 16 samples ahead, and what the bridge does to it meanwhile
   comes from short sums. One core, us a sample: ringing under the pedal 78 -> 13, at rest 81 -> 35, ten hard blows 109 -> 27. The same sound
@@ -3540,7 +3548,7 @@ in it is built. Branch `adr/0012`, from `main`. The evidence is in that worktree
   `data/` (five notes and a chord with the old and the new data). In the worktree of `m3/piano-data`,
   `artifacts/m3/piano/adr0012/passage_today.wav` and `passage_proposed.wav`: the first eleven bars of Bach's Prelude
   in C with both sets of data.
-- Tests, on this branch with `main` f335858 in it: `ctest --preset dev` 973/973 (one of them skipped),
+- Tests, on this branch with `main` 423079e in it: `ctest --preset dev` 973/973 (one of them skipped),
   `uv run pytest` 904 passed and 5 skipped. Docs only, so no benchmark.
 
 **ADR-0006 accepted on 2026-12-23, and DESIGN.md amended with its text** (its entry below): the strings
@@ -3692,8 +3700,8 @@ correction, projected to stay passive (MA-R+); synthetic elements and, from M6 o
 physical elements take the bilinear design; every table is tested by mobility. You approved it on
 2026-12-07, "approve as recommended": all seven questions as recommended, which accepted it. Its
 evidence is in `artifacts/adr0005/` (gitignored). Branch `adr/0005`, from `milestone/m3` at
-fbf823b, with `milestone/m3` merged in at ac776bb (2ce746d); merged into `milestone/m3` as
-dae1fd9 (on the merged tree: ctest 350/350, pytest 536 passed and 2 skipped).
+7de17bb, with `milestone/m3` merged in at 4d22c79 (de038ad); merged into `milestone/m3` as
+53adc41 (on the merged tree: ctest 350/350, pytest 536 passed and 2 skipped).
 
 - **What it decided:** the rule (Q1), with `warp_compensate_port`'s factor as the resonance
   anchor's, which ADR-0004 4.2 and Q10 write as its lossless limit, $1/\cos x_n$; the MA-R+
@@ -3734,8 +3742,8 @@ dae1fd9 (on the merged tree: ctest 350/350, pytest 536 passed and 2 skipped).
   questions keep their text as asked). In this file ADR-0004's entry and open question 9 took its
   notes.
 - **Reviews:** five rounds on 2026-12-07, 55 issues (8 major), every one fixed, then a final
-  check's three wording fixes (its section 12; 9a63097).
-- **The acceptance checked:** a check of the acceptance commit (968f1a1) raised six issues (all
+  check's three wording fixes (its section 12; 54b6867).
+- **The acceptance checked:** a check of the acceptance commit (96b4e79) raised six issues (all
   minor), all fixed (ADR-0005 12.7). The acceptance had put T22 into Q6's body, which as asked
   says "the T2x row", though the ADR says each question keeps its text as asked; it reads as you
   approved it again, and its answer names the row T22. ADR-0005 5.3 now calls the mass form
@@ -3743,7 +3751,7 @@ dae1fd9 (on the merged tree: ctest 350/350, pytest 536 passed and 2 skipped).
   risk 7's note continues the risk's last paragraph, so the risk list renders as before; this
   file's ADR-0004 entry says that DESIGN.md L71 and L128 are amended; and two lines of the physics
   roadmap's revision 14 have the glue line follow ADR-0005 7.1, step 5. DESIGN.md is unchanged. A
-  second check (of 12372f4) raised one more (minor), fixed (ADR-0005 12.8): in the roadmap's
+  second check (of 9ab6f98) raised one more (minor), fixed (ADR-0005 12.8): in the roadmap's
   section 6, one sentence now says that the core ADR, not its static anchor, is needed before
   ADR-0004 Q8's in-plane modes, and another that ADR-0005 4.3 measured the tails' effect on low
   partials' pitch, where it said "unmeasured".
@@ -3763,7 +3771,7 @@ a test reference until the modal path passes its tests, the working set reported
 and the glue line computed with the board's membrane. You approved it on 2026-12-07, "approve
 adr-0004": all ten questions as recommended. Its evidence is in
 `artifacts/m3-parallel/full-board/` (gitignored). Branch `adr/0004`, with `milestone/m3`
-merged in at ab035f8; merged into `milestone/m3` as 4951334.
+merged in at 2b95c0a; merged into `milestone/m3` as 6f1b9ae.
 
 - **The precision decision** (open question 23) is recorded as decided: the ADR's costs,
   measured in float, scale by the precision report's and ADR-0003 section 3's factors until P1
@@ -3800,18 +3808,18 @@ merged in at ab035f8; merged into `milestone/m3` as 4951334.
   elements (ADR-0005 proposes new text for both; both amended since, on 2026-12-07, by
   ADR-0005: its entry above). ADR-0005's text moved the other five down: they are L163, L191,
   L203, L535 and L660 now.
-- **The acceptance checked:** a check of the acceptance commit (6d13036) raised two issues
+- **The acceptance checked:** a check of the acceptance commit (5e69bff) raised two issues
   (both minor), both fixed (ADR-0004 13.14). The acceptance had reworded the bodies of Q1, Q3,
   Q8 and Q10, though the ADR says each question keeps its text as asked; they read as you
-  approved them again (7892a90), and the answers carry what the rewording said. Its record of
+  approved them again (4370dc1), and the answers carry what the rewording said. Its record of
   the acceptance (13.13) now names risk 3 among the places it changed. DESIGN.md is unchanged:
-  the approved text applied to ab035f8's gives the amended file exactly. A second check (of
-  5e06274) raised three more (all minor), all fixed (ADR-0004 13.15): Q3's answer now points to
+  the approved text applied to 2b95c0a's gives the amended file exactly. A second check (of
+  ae02e27) raised three more (all minor), all fixed (ADR-0004 13.15): Q3's answer now points to
   its own costs, which come before it, where it said "below"; 13.14 now says DESIGN.md has 744
   lines, not 745; and section 12 and 13.13 now say that the physics roadmap's revision 13 also
   records the precision decision.
 - Tests: `ctest --preset dev` 349/349, `uv run pytest` 535 passed and 2 skipped. Docs only, so
-  no benchmark. On the merged tree (4951334, double since 80610cb): ctest 350/350, pytest 536
+  no benchmark. On the merged tree (6f1b9ae, double since 2ef2ab9): ctest 350/350, pytest 536
   passed and 2 skipped.
 
 ### ADR-0003 (accepted 2026-12-07): the parallel engine
@@ -3825,7 +3833,7 @@ the physics roadmap's 13 requirements on the executor. Questions 1-11 were answe
 2026-12-07 ("as long as we are not sacrificing accuracy I'm fine"), question 12 the same day
 ("and i accept q12"), which accepted the ADR, with the accuracy gate's measurement rule of its
 2.1. Its evidence is in `artifacts/m3-parallel/` (gitignored). Branch `adr/0003`, with
-`milestone/m3` merged in at fbf823b.
+`milestone/m3` merged in at 7de17bb.
 
 - **The precision decision** (open question 23) is recorded in the ADR: the gate's reference
   for double results is the double-double build, or compensated sums for a change that only
@@ -3839,7 +3847,7 @@ the physics roadmap's 13 requirements on the executor. Questions 1-11 were answe
   L224 (the full board's design is in ADR-0004), L525 (determinism), L541 and L542 (the
   per-block wake and park), L544 (the SIMD layer), L545 (flush-to-zero on every thread running
   audio work), L546 (threading), L564 (T5), a new T21, L590 (M3), L598 (M11) and L642 (a
-  ThreadSanitizer job) (line numbers as at bd14aaf).
+  ThreadSanitizer job) (line numbers as at 0e3cfa9).
 - **Settled with your OK of 2026-12-07** (ADR-0003 9.4 and 13): "doubles could be nice for
   consistency, but I'm also ok with per target until measured, and float64 is a goos
   consistent format everywhere, I'll take your recommendations".
@@ -3852,7 +3860,7 @@ the physics roadmap's 13 requirements on the executor. Questions 1-11 were answe
     Both now keep it a per-target choice: "the Cortex-M7 build's precision is chosen for that
     target when it is measured, double preferred for consistency". L523 (the `.bdsmt` tables'
     arrays) reads "float64 arrays": one format and one content hash per table in every build.
-    (Line numbers as at bd14aaf: in DESIGN.md as amended, L633 is L634 and L723 is L724.)
+    (Line numbers as at 0e3cfa9: in DESIGN.md as amended, L633 is L634 and L723 is L724.)
   - **CLAUDE.md**'s "Audio path" line takes the text you approved with Q3 (ADR-0003 9.4), and
     so does DESIGN.md L723, the brief's copy of that rule: "no locks, syscalls, logging or
     I/O, except the one per-block worker wake on the audio thread and the workers' one park per
@@ -3860,13 +3868,13 @@ the physics roadmap's 13 requirements on the executor. Questions 1-11 were answe
 - **Waiting for you** (ADR-0003 9.4 and 13): the L529-536 row's text. It gives the budgets'
   form (two numbers per scenario, values from step A8) but no text for the table, so it was
   not applied; until A8 the piano part of T19 reports against today's shares (ADR-0002 Q2(c)).
-- **The acceptance checked:** a check of the acceptance commit (2cdbcc4) raised six issues
+- **The acceptance checked:** a check of the acceptance commit (7e95e23) raised six issues
   (1 major, 5 minor), all fixed (ADR-0003 section 14): L523's text taken out of DESIGN.md
   again; the precision rows' wording marked as waiting for your OK; CLAUDE.md's "Audio path"
   line in ADR-0003 1.4 marked as yours to apply; L542's "adds" described exactly; the switch to
   double named as `m3/double`'s work, landing before P1, and no longer described as done; P5's
   added wait for A6 dropped, back to the order you approved (G3, alongside P3-P4).
-- **The acceptance checked again:** a second check (of 02493d1) raised one issue (minor),
+- **The acceptance checked again:** a second check (of 03258d5) raised one issue (minor),
   fixed (ADR-0003 section 14). The acceptance had limited 2.1's float rows to the non-default
   float configuration, dropping what the ADR you accepted said since the joint review's fourth
   round: that the embedded build's precision is a per-target choice. That wording is back
@@ -3912,7 +3920,7 @@ Touches close to a string's end cannot be treated so. The plan tests each point 
 No hammer and no damper of the piano is among them, at 44.1 to 96 kHz and with every string tuned up to 300 cents up or down. (Some highest strings at 22 kHz
 and below have no room for the partial and go without it.)
 
-**What one hears** (every key alone on the whole piano, held for 1.5 s and let go, `main` 2f04c02 against the new step, each with its own table of small steps):
+**What one hears** (every key alone on the whole piano, held for 1.5 s and let go, `main` 3b065ef against the new step, each with its own table of small steps):
 
 | Keys, fortissimo | Worst octave band moves by: half the keys less than | at most | Peak force less by at most |
 | --- | --- | --- | --- |
@@ -3996,7 +4004,7 @@ stepping thread wrote a value of each sample beside fields that the output unit 
 last with a test that fails without its fix.
 
 *The serial piano did not change.* A performance in double and in float, a bare piano and all 88 keys, hashed with their
-recordings and books, against the tree before (9f0bd14): the same digests. With `max_participants` 0 it asks its arena
+recordings and books, against the tree before (81cc72f): the same digests. With `max_participants` 0 it asks its arena
 for the same bytes and takes the same at 44.1, 48, 88.2 and 96 kHz, in float and in double, with and without the network,
 the case and the pickups (5.41 MB at 48 kHz in double); the object itself is 192 bytes larger, for the binding.
 
@@ -4098,7 +4106,7 @@ which you accepted on 23 December), and so do the plan's two mutants of S2: the 
 that two samples share. The strings' blocks of 16 samples bring jobs of a new form. The turns pool runs them as it is,
 once they are jobs of the same protocol; which faults to try on them is for their own step.
 
-**Tests:** on the M2 Pro at ca36f44, with the frozen reference and the piano's final data in: ctest release 1076 of 1076
+**Tests:** on the M2 Pro at 41a18a1, with the frozen reference and the piano's final data in: ctest release 1076 of 1076
 (six new ones of the protocol, ten of the cluster), pytest 989 passed and 5 skipped, `macos-pools` whole, the plug-ins
 49 of 49 (without pluginval and auval, which are CI's). The twelve mutants above ran before those merges, which change
 neither the protocol nor these tests. AppleClang and GCC 16 build both programs without a warning.
@@ -4170,7 +4178,7 @@ platforms and compilers.
   driver now looks at the control register after every job and fails the run of whoever changed it.
 - *The job path needs no runs of its own here*: Leg A asks the same records of it against the same serial step.
 
-**Result.** The copy is of f335858, from before P2, so this also checks P2 from outside: today's step with its live set
+**Result.** The copy is of 423079e, from before P2, so this also checks P2 from outside: today's step with its live set
 against the step of before gives no difference on any scene. Nor do strings in another order make one: today's
 `typical_rows` against the frozen `typical`, string by string (eleven lists that follow the plan's own order left out).
 
@@ -4217,7 +4225,7 @@ The numbers of record for the engine as P3 and P2 leave it. The script, its tabl
 below. No code changes here: a new `bench/baseline.json` and this text. (Raw data, tables and the check:
 `artifacts/m3/p1/p1-5/`, `out`, `check`.)
 
-**The session** ran at c478e70 from 19:07 to 1:35, on mains, nobody at the Mac; the load was 2.4 to 14.8, the night's own
+**The session** ran at 3a9afe3 from 19:07 to 1:35, on mains, nobody at the Mac; the load was 2.4 to 14.8, the night's own
 threads included. All 28 parts, S1's claims (P6.7) and the pools' short session ended without a failure; the claims' and the
 pools' numbers come with the pools' own entry. A second program that shares nothing with `night_tables.py` went through the raw
 files and found the tables' 6,029 checked cells right.
@@ -4269,8 +4277,8 @@ the worst of them on several threads.
 In `bdsm_bench`: 88 hammers, eight of them playing (`BM_ProxyChord/88/0`), 173 to 47 us; `BM_Piano/0` 2.21 to 2.08 ms for 32
 samples.
 
-**The two commits that P3.3 left to measure** cost nothing that 20 rounds in turn can show. 9256e23 (the plan's memory carved at
-`init()`): -0.1%, rounds from -4.6 to +4.1%. 06640ca (`process()` through the job's hooks): 23 entries, medians from -3.8 to
+**The two commits that P3.3 left to measure** cost nothing that 20 rounds in turn can show. 4c3ebbd (the plan's memory carved at
+`init()`): -0.1%, rounds from -4.6 to +4.1%. b94b6df (`process()` through the job's hooks): 23 entries, medians from -3.8 to
 +4.5%, each with rounds on both sides of zero; `BM_DampedSubsteppedKey/84/4/3`, a damper's commit, which had been 5 to 6% slower
 by day, +4.5% (-3.7 to +11.3).
 
@@ -4296,7 +4304,7 @@ since; they stay as they are.
 
 Your decision of 2026-12-23: the strings of two real grands, a Steinway B's first. A concert grand's come with a soundboard of
 its own (ADR-0010). Two commits: the strings and hammers as a table with one row per key and the values of before, bit for
-bit (52e5bf7); then the B's rows, everything that hangs on them, and this entry.
+bit (0fb9515); then the B's rows, everything that hangs on them, and this entry.
 
 **What was wrong.** Beside recorded notes of a Steinway B ours sounded like a small piano's, and they were: C3's strings were
 1.02 m long where the B's have 1.215. Short, thick strings are stiff, and stiffness stretches the partials.
@@ -4372,7 +4380,7 @@ There are 4 strings and 1,500 modes more than before and 8 keys fewer that take 
 
 **Renders to listen to:** none yet on these strings; the nine takes are rendered once, at the end of the changes to the data.
 
-### A4: a piano that is not played goes to sleep, as a whole (ADR-0002 3.1, the note of 2026-12-23) — merged as d4f9d0e (PR #53)
+### A4: a piano that is not played goes to sleep, as a whole (ADR-0002 3.1, the note of 2026-12-23) — merged as 34dbed8 (PR #53)
 
 A piano that nobody plays was stepped all the same, at the full cost of its 468 strings, for as long as the program ran.
 Now it stops: once nothing it still holds can be heard any more, strings, board, network and hammers go to rest at once, and a
@@ -4448,7 +4456,7 @@ Tests, with the quiet keys and today's `main`: ctest 1030 of 1030, those with th
 
 `bdsmrender`'s `sleep.enabled` now does what it says, and `Piano.asleep` and `books["slept"]` tell Python.
 
-### Quiet keys: a sub-stepped key that nothing touches takes a shorter step, bit for bit (ADR-0003 4.4) — merged as d4f9d0e (PR #53)
+### Quiet keys: a sub-stepped key that nothing touches takes a shorter step, bit for bit (ADR-0003 4.4) — merged as 34dbed8 (PR #53)
 
 39 of the piano's 88 keys are sub-stepped at 48 kHz (48 before PR #57's data): their hammers run at two to five times the rate, but only while they
 are at the strings. The rest of the time, which is nearly always, a key's strings move by a closed form, the idle path of
@@ -4516,7 +4524,7 @@ rate asks before touching the string.
 | The new pass against the passes it replaces, from 1 to 25 modes, NaN, infinities, subnormals and signed zeros among the states | 11,200 passes, IEEE and flush-to-zero: the same bits |
 | The certificate beside the predicate it stands for, on a row shaken as hard as it allows | 540,000 steps, 193,324 of them quiet: the predicate would have said no at every one, and its rates came to 0.65 of what the certificates allow |
 | T21, its reference with the path off | the 42 scenes as jobs at 1 to 8 participants, several clusters in one job, and random scenes on threads: no difference |
-| Leg B's scene digests against P2 (932bdfc) | the 42 scenes in double and float, IEEE and flush-to-zero, 168 runs: none differs (in 12 only the bits of a NaN, which Level 0 leaves open) |
+| Leg B's scene digests against P2 (ceb4f4d) | the 42 scenes in double and float, IEEE and flush-to-zero, 168 runs: none differs (in 12 only the bits of a NaN, which Level 0 leaves open) |
 
 **The mutants** (`scripts/mutants/run.sh`):
 
@@ -4617,9 +4625,9 @@ at work all the same. What is asked is that every worker joined blocks and ran u
 
 ### The piano's new data: a stiffer board, strings that lose by a physical law, uneven unisons, real felts, a grand's strike points — on `m3/piano-data` (PR #57)
 
-Six decisions of yours of 2026-12-23, built together so that every reference changes once. Commits: 90974cb, ADR-0006's
-loss law as an option of a string, and the least size of the network behind the board; 4127fc0, the dampers; 630ff98 and
-750a280, ADR-0004's question 9 (its own entry below); e3868ae, the data and the output level; and this entry.
+Six decisions of yours of 2026-12-23, built together so that every reference changes once. Commits: bec3d4f, ADR-0006's
+loss law as an option of a string, and the least size of the network behind the board; fcb1cc6, the dampers; 1600b5e and
+9e3e188, ADR-0004's question 9 (its own entry below); 8d08b5f, the data and the output level; and this entry.
 
 | What | Before | Now | Decided |
 | --- | --- | --- | --- |
@@ -4742,7 +4750,7 @@ next, so the nine takes are rendered once, after that, and you compare once. Unt
 worktree `piano-88-keys-57670d` holds the takes of the old data.
 
 **Left for later.** The rows of `bench/baseline.json` that time the board or the bridge belong to the old plate with its
-227 modes; they are measured again with the next baseline. The field guide describes commit 328b571, before the piano.
+227 modes; they are measured again with the next baseline. The field guide describes commit 0c03fb7, before the piano.
 
 ### A string's end at its level (ADR-0004's question 9) — on `m3/string-end-level`, into `m3/piano-data`
 
@@ -4775,8 +4783,8 @@ has no passes. The sub-step table and three of its numbers (`test_substep.py`) a
 ### A7, second half: DESIGN.md's T3, T6, T7 and T9 on the whole piano (ADR-0002 8.4, 9.6) — on `m3/a7-tests` (PR #41)
 
 The acceptance tests that one key passes, asked again of the instrument, and T9, which needs two keys. (T5, no
-allocation, and T3's half second in every CI run came with A5; the output level too.) Commits: 25a8116, the tests;
-6c02a7a, this entry and your answers of 2026-12-22 (open question 31; ADR-0003 9.1). Six comments and docstrings that
+allocation, and T3's half second in every CI run came with A5; the output level too.) Commits: 2638ae1, the tests;
+a223f9e, this entry and your answers of 2026-12-22 (open question 31; ADR-0003 9.1). Six comments and docstrings that
 the assembled piano had made untrue are corrected in the merge of `main` that follows.
 
 | Test | What is asked | What the piano gives |
@@ -4800,7 +4808,7 @@ run: ctest 973 of 973 (one skipped), pytest 916 passed, 5 skipped.
 
 **Open question:** why no damper stops G1's 8th partial, and what would (open question 32).
 
-### P2: the live set: hammers at rest leave the step, bit for bit (ADR-0003 4.4, items 1 and 2, 7.4) — merged as f7f6788 (PR #42)
+### P2: the live set: hammers at rest leave the step, bit for bit (ADR-0003 4.4, items 1 and 2, 7.4) — merged as f9b9f08 (PR #42)
 
 Most of a piano's hammers rest most of the time, and the step looked at every one of them, every sample. It now goes
 through the *live set*: the hammers that move, and those whose felt a string could reach. A hammer at rest leaves with
@@ -4808,9 +4816,9 @@ its contacts while a bound shows that none of them can close, and comes back by 
 middle of a solve. Its contacts' compressions go on being integrated (3.4), and no bit of the step changes, in the
 serial step or in the job path. The file to read is `core/include/bdsm/junctions/cluster_live.hpp`: its overview has
 what is skipped and why the bits stay, the bound with its proof, and what brings a key back. Branch `m3/p2`, on `main`
-at f335858.
+at 423079e.
 
-**What it does to the time** (the M2 Pro in use, a load of 17 to 22; double, 48 kHz; before is P3.6's head 6ea817d,
+**What it does to the time** (the M2 Pro in use, a load of 17 to 22; double, 48 kHz; before is P3.6's head da2e7ec,
 the two builds' runs interleaved; microseconds a sample, medians of 5 rounds; a sample lasts 20.8):
 
 | Load (`bench/bdsm_threads`) | One thread | Four threads |
@@ -4830,7 +4838,7 @@ asks for them. The rest of the table stays within its spread. (The table is of t
 fixes below, which add one read of a register a sample; measured again after the second round's, `BM_ProxyIdle/88`
 44.0 → 35.2 and `BM_ProxyChord/88/0` 177.8 → 48.0.)
 
-The whole piano of A5 on one thread (`BM_Piano`, before is `main` at 9d99861): 70.7 → 68.4 at rest and 77.2 → 74.0
+The whole piano of A5 on one thread (`BM_Piano`, before is `main` at 8a6685a): 70.7 → 68.4 at rest and 77.2 → 74.0
 with eight keys ringing. It gains less because only 40 of its 88 keys run their hammers at the host's rate (below).
 
 **The bound**, which 4.4 left to this step. In the frame of a string's bridge end let y = sqrt(2 E) of its modes. A
@@ -4854,7 +4862,7 @@ bound since A6 (ADR-0002 6.6), and its strings' idle step is what is left of its
 | Random pianos, the live set on against off, every recorded quantity of every sample: restrikes of ringing and detuned keys, catches between samples, impedance changes and pedals at ticks, efforts from outside, states and compressions set by hand | on the final code 4,000 scenes in double (12.0 million samples), 2,000 in float (6.0 million) and 1,000 more whose thread takes and drops flush-to-zero on the way: hammers left the step 181,581 times and came back 118,324 times at a step's start and 77,923 times in the middle of a solve, 23,706 of these in samples that pressed. No bit differs |
 | The exact test beside the bound, at every solve (7.4's "Active lists"): every idle contact as the full loops would have solved it, at the forces the solver tried | the same scenes, and 1,000 whose loops go over everything: no idle contact could close; the closest came to 0.80 of the half gap that its certificate keeps, where 0.6 is promised |
 | T21, its reference with the live set off | 310 runs of the 42 scenes as jobs at 1 to 8 participants, 100 random scenes on threads, 255 runs of several clusters in one job: no difference |
-| Leg B's scene digests against 6ea817d | the 42 scenes in double and float, IEEE and flush-to-zero, 168 runs: none differs, not in a zero's sign either |
+| Leg B's scene digests against da2e7ec | the 42 scenes in double and float, IEEE and flush-to-zero, 168 runs: none differs, not in a zero's sign either |
 | The bound itself, strings shaken by random and worst-case bridge motion with a damper at every setting | 500 strings: the end's part reaches 1.0000 of its bound, the damper's 0.84, the cluster's one sum 0.92; the closest contact came to 0.91 of the half gap that its certificate keeps |
 | A resting contact closed within one step, by an effort or by a hammer thrown on a neighbor | 27,106 kicks beside an idle key: 1,763 closed the resting contact in that very sample, and every one was foreseen |
 
@@ -4880,7 +4888,7 @@ show it. The false statements the rounds found in the documentation went in one 
 
 The table's other patches are remade where this step moved their lines; its whole run is in PR #42's text.
 
-Tests, on `main` as of f335858 with this step on top: ctest 989 of 989 (one skipped by design), pytest 913 passed and
+Tests, on `main` as of 423079e with this step on top: ctest 989 of 989 (one skipped by design), pytest 913 passed and
 5 skipped.
 
 **Worth a look.** The bound's constants (half the gap kept, a margin of 1.25, rows no faster than 4 m/s) and one
@@ -4893,11 +4901,11 @@ test).
 hammers, is most of the whole piano's time. That step can be made smaller exactly, too, by the same bound: next, on a
 branch of its own.
 
-### A7, first half: the piano from Python and `bdsmrender`, and its first renders (ADR-0002 8.4) — merged as 5b92c23 (PR #40)
+### A7, first half: the piano from Python and `bdsmrender`, and its first renders (ADR-0002 8.4) — merged as 1cc2f1c (PR #40)
 
 `uv run bdsmrender scenes/piano.json --midi piece.mid --out piece.wav` plays a MIDI file on all 88 keys. Built on A5.
-Tier: API, validation written with the code, a fuzz test and one check. The commits: 09d9413, the bindings, the
-renderer and the takes; 221489a, refusals in the scene's words and the fuzz tests; 36712b4, what the check found; and
+Tier: API, validation written with the code, a fuzz test and one check. The commits: 14073a5, the bindings, the
+renderer and the takes; f534d5f, refusals in the scene's words and the fuzz tests; 5645974, what the check found; and
 this entry.
 
 **What** (`bindings/python/piano.cpp`, `tools/bdsmtools/render/`, `scenes/`):
@@ -4918,7 +4926,7 @@ this entry.
 sleep's switch is accepted and does nothing yet (the sound is the same); telemetry is one value per 0.1 s, not per
 sample.
 
-**The check** (one reviewer, on 221489a). Right: with every field of a scene set at once the spec was the one worked
+**The check** (one reviewer, on f534d5f). Right: with every field of a scene set at once the spec was the one worked
 out by hand, on all 88 keys; the levels act on the sound as they say, to 2e-9; events land on their samples at the
 edges of blocks and stretches, and those of a file with two tracks, tempo changes and running status on the frames
 worked out by hand, at four rates; threads, forks and errors leave no lock held; 1,017 random scenes gave no crash and
@@ -4984,12 +4992,12 @@ These are the placeholder tables' and the stand-in board's doing, not the assemb
   loud, how bright and how long each note is.
 - *`--threads` for a piano* comes with the piano's jobs, after P1.2 to P1.4 (ADR-0003 9.1).
 
-### A5: the piano, all 88 keys on one soundboard, on the serial step (ADR-0002 3.7, 4.3, 6.7, 8.3) — merged as 9d99861 (PR #38)
+### A5: the piano, all 88 keys on one soundboard, on the serial step (ADR-0002 3.7, 4.3, 6.7, 8.3) — merged as 8a6685a (PR #38)
 
 The parts existed one by one; this step joins them. It begins ahead of string sleep (A4) and of the cheaper hammers
 (ADR-0003's P2) with your OK of 2026-12-22, because an offline render needs no speed. It runs on one thread, with
-every string awake. Tier: physics, adversarial rounds. The commits: 3a0eb33, the piano and its tests; 3f37407, what
-the check's first round found; a7cc57b, what the second did; and this entry.
+every string awake. Tier: physics, adversarial rounds. The commits: ba1eaf5, the piano and its tests; 7886569, what
+the check's first round found; 2856a76, what the second did; and this entry.
 
 **What** (`core/include/bdsm/assemblies/piano*.hpp`, `core/src/piano*.cpp`):
 - *`Piano<T>`*: 88 hammers, 234 strings in two polarizations, 69 dampers, the two-axis bridge on the stand-in board,
@@ -5012,7 +5020,7 @@ its bed at the throw's sample; a pedal's landing speed comes from its position's
 the case. The output level is no longer one key's: 0.18 of full scale per pascal puts the densest test file, ten-note
 fortissimo chords under the pedal, at -1.3 dBFS, just under the limiter, and one fortissimo C4 at -12.4 dBFS.
 
-**The check**, round 1, three reviewers on 3a0eb33:
+**The check**, round 1, three reviewers on ba1eaf5:
 - One wrote the piano's equations again from scratch in Python (bridge geometry, mic integrals, string formulas,
   dampers, hammers) and played a script with una corda, gaps, restrikes and releases on both: the pressures agree to
   4e-12 of the peak at 44.1, 48 and 96 kHz, each string's energy to 5e-14 J.
@@ -5033,7 +5041,7 @@ The defects, all fixed, each with a test that fails without the fix:
   by the scene format's tests).
 - In float the books took the speed of a throw in double: 1e-6 J in 2,353 throws. Seven comments were not true.
 
-Round 2, two reviewers on 3f37407 (one on held hammers and una corda, one on clears, books and all 88 keys): no defect
+Round 2, two reviewers on 7886569 (one on held hammers and una corda, one on clears, books and all 88 keys): no defect
 in the physics. 1,700 random throws were right in every phase, on one to three strings, at both rates and four sample
 rates, with gaps up to 5 mm; strings swinging 11.6 cm past a held hammer; books closing to 5.7e-14 J of 51 J by a
 ledger of the reviewer's own; 0 of 878 state values different over other splits of a performance on all 88 keys. What
@@ -5059,7 +5067,7 @@ gigabytes. A case heard more than a second after the board is refused now (`case
 - The same bits for blocks of 1, 7, 32, 128 and 1,024 samples and random splits (B24), in float and double.
 - All felts of a key measure one hammer to 1.1e-14 m after strikes, misses and catches. A silently held C3 takes 260
   times the energy of a damped one.
-- No allocation while playing (T5). The file as of 3a0eb33 is clean under ASan and UBSan.
+- No allocation while playing (T5). The file as of ba1eaf5 is clean under ASan and UBSan.
 - CI's first run failed one bound on Linux: the energy a clear leaves behind is the rounding of terms that cancel, and
   1e-28 of the energy there was had held here only by its sign. It is 3e-24 to 4e-24, and bounded by 1e-20 now.
 - ctest 972 of 972 (release, one skipped by design), pytest 899 passed and 5 skipped, both under the lock with A7's
@@ -5079,9 +5087,9 @@ out.
   below a chord.
 - Renders: with A7's entry.
 
-### P6.8: the exit of P6: the validators with threads on (ADR-0003 9.1; P6's plan) — merged as bd4b463 (PR #44)
+### P6.8: the exit of P6: the validators with threads on (ADR-0003 9.1; P6's plan) — merged as 5b95d94 (PR #44)
 
-P6's last sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.8), from 98f7e7d (`main` at f335858 and P6.7's
+P6's last sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.8), from 81bae84 (`main` at 423079e and P6.7's
 second program merged since): CI runs that show the plug-in's threads at work, the pools' random lives at length in
 the nightly, and the list of what P6 was asked for with where each item stands. No change to the engine, the pools or
 the plug-in but in comments: four said that nobody uses the pools yet, and `piano_plugin.cpp`'s header had been run
@@ -5152,9 +5160,9 @@ JUCE, before the last merge of `main`, which touched none of its files.
 
 - Renders: none.
 
-### P6.7's second program: who takes which unit of a job (ADR-0003 5.4; P6's plan) — merged as bd4b463 (PR #37, with #44)
+### P6.7's second program: who takes which unit of a job (ADR-0003 5.4; P6's plan) — merged as 5b95d94 (PR #37, with #44)
 
-The other half of P6's measurements (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.7), from 886a4ca: the program for
+The other half of P6's measurements (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.7), from 4c48e1b: the program for
 a number that ADR-0003 5.4 lacks, and its place in P3's measurement night. Report-only: no change to the engine or the
 pools.
 
@@ -5223,10 +5231,10 @@ lock).
 
 - Renders: none.
 
-### P6.7: the pools' measurement program for the night (ADR-0003 7.5; P6's plan) — merged as 886a4ca (PR #35)
+### P6.7: the pools' measurement program for the night (ADR-0003 7.5; P6's plan) — merged as 4c48e1b (PR #35)
 
 P6's measurement sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.7 and "Measurements on a quiet machine"),
-from 98f7e7d. Report-only: a program and a script, no change to the engine or the pools. The numbers of record come
+from 81bae84. Report-only: a program and a script, no change to the engine or the pools. The numbers of record come
 from the night that you pick; the ones below are dry runs', taken while the machine worked.
 
 **What** (`bench/bdsm_pools/`, `scripts/measure_pools.sh`):
@@ -5332,11 +5340,11 @@ Eleven planted defects are caught, nine in the cap's case 10 times of 10. ctest 
 about 100 ("real-time priority 97", which CI only reports; it passed four times when run again); pytest 904 passed, 5 skipped. Open: a
 machine that gives background work no core for seconds can still outlast a bounded wait; Linux and ThreadSanitizer have run in CI only.
 
-### P6.6: bdsmcore's keys on threads, `bdsmrender --threads`, and forks (ADR-0003 5.7; P6's plan) — merged as 8b2bc17 (PR #36)
+### P6.6: bdsmcore's keys on threads, `bdsmrender --threads`, and forks (ADR-0003 5.7; P6's plan) — merged as 4d10a5e (PR #36)
 
 P6's step for Python (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.6), cut from P3.6's branch, whose keys it binds.
 Tier: API, validation written with the code and one check. No code of the core or of the pools changes. The commits:
-f8c4d9e, the code and its tests; c5a5fd8, what the check found; and this entry.
+9d2dd7c, the code and its tests; 02f544f, what the check found; and this entry.
 
 **What** (`bindings/python/`, `tools/bdsmtools/render/`):
 - *`threads=` on `StringKey` and `BridgeKey`*, float and double, 1 by default. A render's work is shared among the
@@ -5364,7 +5372,7 @@ the host rate and with 4 sub-steps, audited and not, renders of 0 to 1,500 sampl
 strikes between them. The units of work add up to the same number at every count. `bdsmrender`'s WAV and telemetry are
 the same files at `--threads` 1, 2, 4 and 8. A forked child's renders are the parent's.
 
-**The check** (one reviewer, on f8c4d9e): 45,345 arrays of 897 random keys at 2 to 16 threads equal to one thread's, a
+**The check** (one reviewer, on 9d2dd7c): 45,345 arrays of 897 random keys at 2 to 16 threads equal to one thread's, a
 key at 64; `threads=1` gives the parent commit's digest at its speed; 600 keys destroyed right after a render and 120
 constructors that throw, clean under AddressSanitizer; the lock clean under ThreadSanitizer. Two defects, both fixed:
 - *A child could get half a key* (macOS). `fork()` copies the memory there while the other threads run on, so a render
@@ -5407,15 +5415,15 @@ renders an idle one of each.
 - *`bdsmrender`'s default count* is A7's, with the first piano to measure it on.
 - Renders: none (P6.6 adds no sound).
 
-### P6.5: the plug-in's worker pool (ADR-0003 5.4 to 5.6, 5.8; P6's plan) — merged as 98f7e7d (PR #33)
+### P6.5: the plug-in's worker pool (ADR-0003 5.4 to 5.6, 5.8; P6's plan) — merged as 81bae84 (PR #33)
 
-P6's sixth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.5), from 4edf157. The API tier. BDSM Piano's
+P6's sixth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.5), from 47c8061. The API tier. BDSM Piano's
 instrument is still the stub, so what runs on the threads is its 88 keys; the piano comes at A9.
 
 The commits:
-- 415c3e6: the pool of one instance, without JUCE (`plugin/common/worker_pool.hpp`, `thread_settings.hpp`), two small
-  headers in `pools/` and their tests; ab88b7b: the processor on it, the plug-in's tests, the report's checker and CI;
-  174eb86: the setting read while an instance plays, if the user says so; a0672db and 3911aef: four tests that asked
+- c0496b1: the pool of one instance, without JUCE (`plugin/common/worker_pool.hpp`, `thread_settings.hpp`), two small
+  headers in `pools/` and their tests; 01628f4: the processor on it, the plug-in's tests, the report's checker and CI;
+  44f32f5: the setting read while an instance plays, if the user says so; b91bb3c and 6de9170: four tests that asked
   too much of a busy machine (below), and the threads' numbers printed in CI; and this entry.
 
 **What a user gets.** BDSM Piano plays on several threads if its work needs them. How many is one setting per user, not
@@ -5542,9 +5550,9 @@ of a busy or slow machine than the code promises.
   the threshold. A detector that judges the total wait, planted, fails it. Six of these programs at once at background
   priority leave the worker so little time that such blocks do not come; the case then says so.
 
-**Tests,** with `main` at bebaa7c (P3.5) merged in: ctest 935 of 935, pytest 719 passed and 2 skipped,
+**Tests,** with `main` at 3d55dba (P3.5) merged in: ctest 935 of 935, pytest 719 passed and 2 skipped,
 `test_worker_pool` 10 runs of 10, the plug-in's 49 tests with JUCE itself; the four mended cases under
-ThreadSanitizer, 20 runs of 20. The eight mutants that the mended files of a0672db have to catch, all caught.
+ThreadSanitizer, 20 runs of 20. The eight mutants that the mended files of b91bb3c have to catch, all caught.
 
 **Departures from the plan's text**, for review:
 - *When a changed preference applies.* Question 5(a) said at the next prepare, ADR-0003 5.5's last bullet at the next
@@ -5568,15 +5576,15 @@ ThreadSanitizer, 20 runs of 20. The eight mutants that the mended files of a0672
   Live at A9.
 - Renders: none (the plug-in sounds as before, bit for bit).
 
-### P6.4: the engine facade on an executor, and StubPiano's keys as a job (ADR-0003 5.2, 5.5; P6's plan) — merged as 4edf157 (PR #31)
+### P6.4: the engine facade on an executor, and StubPiano's keys as a job (ADR-0003 5.2, 5.5; P6's plan) — merged as 47c8061 (PR #31)
 
-P6's fifth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.4), from c859f4d, with the ring's fallback
-(93622df, PR #30) merged in. The API tier for the facade, bit for bit for the stub's job. One check: two reviewers,
+P6's fifth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.4), from 050dd7b, with the ring's fallback
+(ec461d2, PR #30) merged in. The API tier for the facade, bit for bit for the stub's job. One check: two reviewers,
 one per commit, their findings fixed in one batch. A real instrument's threads come with the plug-in (P6.5, on the
 stub) and with A9 (on the piano).
 
 The commits:
-- 223d439: the facade; cc256f6: StubPiano's job, with its tests, two mutants, the benchmark and CI; and this entry.
+- 8e6ae4f: the facade; 0fc686e: StubPiano's job, with its tests, two mutants, the benchmark and CI; and this entry.
 
 **What** (`core/include/bdsm/engine/`, `core/src/`):
 - *The facade takes an executor.* `prepare(rate, max_block, &executor)`; with none, as before, everything runs on the
@@ -5633,7 +5641,7 @@ were false in some build or unclear, corrected.
 **Report-only numbers** (M2 Pro, release, ten interleaved rounds under the lock, load 5.5-8.2; ns per 128-sample
 block, the median of 30 runs with their minimum in parentheses; `artifacts/m3/p6/p6-4/logs/ab.log`):
 
-| `BM_EngineStub` (no executor) | c859f4d | the facade | with the job's code |
+| `BM_EngineStub` (no executor) | 050dd7b | the facade | with the job's code |
 | --- | --- | --- | --- |
 | no key | 750 (726) | 751 (734) | 756 (749) |
 | 10 keys | 5,842 (5,681) | 5,848 (5,681) | 5,865 (5,670) |
@@ -5674,18 +5682,18 @@ with Linux's look given to this Mac's pool, and a random pause before each block
 - *P3.5 adds a second kind of job* (a control tick's) to `rt/executor.hpp`. The stub's stays a step's.
 - Renders: none (the stub sounds as before, bit for bit).
 
-### P6.3: macOS workgroups: the private interval, the host's ring and each worker's membership (ADR-0003 5.6, 5.8; P6's plan) — merged as 33628ff (PR #28)
+### P6.3: macOS workgroups: the private interval, the host's ring and each worker's membership (ADR-0003 5.6, 5.8; P6's plan) — merged as b70a991 (PR #28)
 
-P6's fourth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.3), from 4b84e11 with `main` merged in at
-0cc7d17 (PR #26). The API tier: validation written with the code, a random life on a pretend libdispatch and
+P6's fourth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.3), from 89f36cc with `main` merged in at
+3acd158 (PR #26). The API tier: validation written with the code, a random life on a pretend libdispatch and
 one check, a workflow of three agents, its findings fixed in one batch. No core file changes and there is no
 JUCE. The new code is a target of its own, `bdsm::pools_workgroups`, which links AudioToolbox; bdsmcore links no
 framework, and a test reads that from its load commands.
 
 The commits:
-- 3ddb780: the seam in the pool; e307906: the workgroups, their tests and the mutants; 1dc61d5: the bench;
-- 59a1a62: the check's findings (below), and a test fault that CI's first run found;
-- d531c1e: the second round's four corrections, comments only; and this entry.
+- 0de9285: the seam in the pool; 026afbc: the workgroups, their tests and the mutants; 0b58a4f: the bench;
+- c0bd8c1: the check's findings (below), and a test fault that CI's first run found;
+- 2a0f7d6: the second round's four corrections, comments only; and this entry.
 
 **What** (`pools/`, header-only, macOS):
 - *The seam* in `block_pool.hpp`: `WorkerGroups`, a runtime pointer (`set_groups`), null by default. Each worker
@@ -5749,8 +5757,8 @@ The commits:
 - *That bdsmcore loads no framework* is read from the module's file, not from a running process: uv's Python loads
   AudioToolbox itself.
 
-**The check's findings** (2026-12-22, on 1dc61d5: two reviewers, one of the code and one of its evidence, then one
-verifier who re-ran what could be run): ten, all confirmed, fixed in one batch (59a1a62):
+**The check's findings** (2026-12-22, on 0b58a4f: two reviewers, one of the code and one of its evidence, then one
+verifier who re-ran what could be run): ten, all confirmed, fixed in one batch (c0bd8c1):
 - *Code:*
   - A1, the one serious defect. `EINVAL` from a finish was taken to mean that the interval was closed. It can also be
     the kernel's refusal, after which libdispatch still counts the interval as started, so the pool's next release
@@ -5777,18 +5785,18 @@ statements said too much, and are corrected:
   platform's rules runs no pool, and has none.
 
 **CI's runs** (PR #28):
-- *Run 1, at 3d0467f* (before the check's fixes): green on Linux (745/745 with clang and with GCC, rtsan 744/744, tsan
+- *Run 1, at 58987c8* (before the check's fixes): green on Linux (745/745 with clang and with GCC, rtsan 744/744, tsan
   115/115, float 743/743) and in `macos-pools`, whose log answered the questions about macOS 15 above. Build-test
   macos-arm64 got no runner the first time. Run again, it failed one case: the probe's, by one page fault. The fault
   was the test's method, not the pool: it compared the first instance in the process, which takes the faults of code
   run for the first time, with one other. It now judges its windows as the pool's own case does, by the helper both
   share (`run_rt_instances`).
-- *Run 2, at 59a1a62:* green in every job that ran: build-test 745/745 with clang and with GCC and 759/759 on macOS,
+- *Run 2, at c0bd8c1:* green in every job that ran: build-test 745/745 with clang and with GCC and 759/759 on macOS,
   rtsan 744/744, tsan 115/115, float 743/743, `macos-pools` (the new file 175,326 assertions in 27 cases) and one of
   the sanitizers' shards (370/370). `plugins (macos)` got no runner, and the other shard was still running at the next
   push.
 
-**After the merge** (`m3/p6-3-fallback`, PR #30, on `main` with P6.4 as 4edf157): your two decisions on ADR-0003, both approved on 2026-12-22 ("i approve
+**After the merge** (`m3/p6-3-fallback`, PR #30, on `main` with P6.4 as 47c8061): your two decisions on ADR-0003, both approved on 2026-12-22 ("i approve
 both"). They are the last two bullets of 5.2's P6 note.
 - *A ring that gives up sends the workers back to the private interval,* no longer out of any workgroup. Its word
   now says what it says after a null, so the word's third state is gone and `Membership`'s code did not change. The
@@ -5814,7 +5822,7 @@ both"). They are the last two bullets of 5.2's P6 note.
   under RealtimeSanitizer, ThreadSanitizer and AddressSanitizer: no report. The mutants W11, W12, W15 and W16 fail their
   cases, W15 also under RealtimeSanitizer (a `free` on the audio thread), and the controls pass.
 - *CI's nightly run* has a concurrency group of its own now. It shared `main`'s with the pushes, so P6.3's merge stopped
-  the night of 2026-12-22 during fuzz-full, which has not finished on `main` since 86f4814. Its budget goes from 150 to
+  the night of 2026-12-22 during fuzz-full, which has not finished on `main` since ccf96be. Its budget goes from 150 to
   350 minutes until P3.6 splits the job: T21's two pool cases have not finished on a hosted runner yet, and by estimate
   need 150 there on their own (`ci.yml` has the numbers).
 
@@ -5849,7 +5857,7 @@ The 12 controls pass. P6.3's own four, all on the pretend libdispatch:
   own, `mutant_W15_free`);
 - W16, the interval's start stamped with the duration counter.
 
-**Report-only numbers** (`bdsm_workgroup_bench`, the release build at 59a1a62; 7 rounds under the lock, the 1-minute load
+**Report-only numbers** (`bdsm_workgroup_bench`, the release build at c0bd8c1; 7 rounds under the lock, the 1-minute load
 5.0-6.0 at the rounds' starts; `artifacts/m3/p6/p6-3/logs/bench.log`), medians in us with the 99th percentile in
 parentheses:
 - *The calls alone,* on a real-time thread:
@@ -5876,8 +5884,8 @@ parentheses:
   driver pays 1.5-1.9 us before it can take its first unit; its finish comes after its last, on its own thread.
 
 **Tests** (M2 Pro, each heavy run under the lock):
-- At 59a1a62, dev: ctest 759/759 in 166 s, pytest 676 passed and 2 skipped in 65 s, no warning. The new file,
-  `test_workgroups`, has 27 cases and 240,700 assertions. The same counts again at d531c1e.
+- At c0bd8c1, dev: ctest 759/759 in 166 s, pytest 676 passed and 2 skipped in 65 s, no warning. The new file,
+  `test_workgroups`, has 27 cases and 240,700 assertions. The same counts again at 2a0f7d6.
 - The new file repeated: at P up to 8, 3 and 2 on an idle machine (30 runs each), and up to 8 and 3 with 12 busy loops
   (25 each). 0 of the 140 runs fail; before the check's fixes 1 of 30 busy ones did (B1).
 - RealtimeSanitizer and ThreadSanitizer (Homebrew clang 23, with `-Werror`), and ASan with UBSan: 3 runs each of the
@@ -5902,26 +5910,26 @@ parentheses:
 - *Real hosts are untested:* no plug-in links this yet (P6.5), and A9 is the test in Live.
 - Renders: none (P6.3 adds no sound).
 
-### P6.2: the real-time pool, the timed spin and the block's records, on synthetic jobs (ADR-0003 5.2, 5.4-5.6, 5.8; P6's plan) — merged as a991f3b (PR #23)
+### P6.2: the real-time pool, the timed spin and the block's records, on synthetic jobs (ADR-0003 5.2, 5.4-5.6, 5.8; P6's plan) — merged as 5e2dca7 (PR #23)
 
-P6's third sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.2), from 299d4e5 with `main` merged
-in at 328b571 (PR #22) and at 053772b (PR #24). The API tier: validation written with the code, the
+P6's third sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.2), from 2dfe554 with `main` merged
+in at 0c03fb7 (PR #22) and at e917e69 (PR #24). The API tier: validation written with the code, the
 lifecycle fuzz on the real-time pool and one check, a workflow of three agents, its findings fixed in
 one batch. It includes your decision of 2026-12-21: the rest rule is exact on Linux. No core file
 changes.
 
 The commits:
-- 700512e: the pool, `timed_spin.hpp`, `participation.hpp`, the real-time class in `thread_class.hpp`,
+- 2d84b53: the pool, `timed_spin.hpp`, `participation.hpp`, the real-time class in `thread_class.hpp`,
   the tests and the mutants W7-W10b;
-- fff6b9c: P6.1's two Linux reports are checks again;
-- 167d7c1: four defects found on re-reading the pool, before the check (below);
-- 8d34f0d: P3.2's protocol mutants under `TimedSpin`; 59c214c: the bench; f5a294f: CI's two steps;
-- 26bb4ca: the poll before a Linux worker's park, after CI's first run (below); 36701b5: the priority
+- 343ee8c: P6.1's two Linux reports are checks again;
+- ff773b7: four defects found on re-reading the pool, before the check (below);
+- d3f01be: P3.2's protocol mutants under `TimedSpin`; dd2b34d: the bench; f111f3d: CI's two steps;
+- 5f6fd57: the poll before a Linux worker's park, after CI's first run (below); 8366716: the priority
   test's control;
-- 6afd9a9: the check's findings (below); 2eec747 and d52292d: test faults found by CI's fourth and fifth
+- cde1af3: the check's findings (below); 361decc and 979ef2a: test faults found by CI's fourth and fifth
   runs and by rehearsing its runners here;
-- 7266937: the priority test's control in sanitizer builds; e5ed9a7: two faults of the bench (below);
-- c13ac25: the tests' run-on loops bounded by time, after CI's eighth run (below); and this entry.
+- 33f9353: the priority test's control in sanitizer builds; 6217484: two faults of the bench (below);
+- 6d14493: the tests' run-on loops bounded by time, after CI's eighth run (below); and this entry.
 
 **What** (`pools/`, header-only, `bdsm::pools`):
 - *`timed_spin.hpp`:* `counter_now()` (arm64's CNTVCT_EL0; an invariant TSC on x86-64, its rate
@@ -5964,7 +5972,7 @@ The commits:
   only: RealtimeSanitizer does not intercept macOS's `__ulock_wake`.
 - *Names:* `ProcessBudget` lives in `block_pool.hpp`; `RealtimePool` is an alias with a checked policy.
 
-**Four defects found on re-reading the pool** (167d7c1, before the check), each with a test:
+**Four defects found on re-reading the pool** (ff773b7, before the check), each with a test:
 - `apply_caller_class` stopped the workers when every class call failed. It may run while the caller's
   blocks do, and `stop()` writes the caller's own state. Now no worker is ready and they sleep until the
   owner's `stop()`.
@@ -5975,48 +5983,48 @@ The commits:
 - A pool destroyed inside a block kept its grant from the budget.
 
 **CI's runs** (PR #23, 2026-12-21), each with its cause; none was a wrong bit or a sanitizer's report:
-- *Run 1, at fff6b9c.* Every Linux branch compiled at once (clang 18 and 20, GCC 14, Apple clang 17). It
+- *Run 1, at 343ee8c.* Every Linux branch compiled at once (clang 18 and 20, GCC 14, Apple clang 17). It
   found a defect of the Linux park in performance: the raw futex sleeps at once, where the standard
   library first polls the word, so in back-to-back blocks the workers slept in the microsecond between
   two blocks. Under ThreadSanitizer 99% of the workers' blocks were a context switch, and
   `begin_block`'s median was 5.5 us. The 4 us poll, before a worker counts itself as a sleeper, fixes
   it: such a block costs `begin_block` no system call.
-- *Run 2, at f5a294f:* `macos-pools` passed. In build-test macos-arm64 a 20 us block was stretched past
+- *Run 2, at f111f3d:* `macos-pools` passed. In build-test macos-arm64 a 20 us block was stretched past
   the late threshold on the 3-vCPU runner; the case now judges the blocks that stayed short.
-- *Run 3, at 36701b5.* On Linux the exact rule holds by the kernel's own count: P6.1's two rest cases
+- *Run 3, at 8366716.* On Linux the exact rule holds by the kernel's own count: P6.1's two rest cases
   pass as checks, under ThreadSanitizer too (tsan 113/113, build-test 740/740 with clang and with GCC).
   Two cases assumed a core for the test's own thread on the 3-vCPU macOS runner: the held wait's (now
   without a margin in time) and P6.1's "the parking pool's second wake" (now at most the cores'
   participants).
-- *Run 4, at 6afd9a9* (the check's fixes): three faults of its new tests, none of the pool's. The
+- *Run 4, at cde1af3* (the check's fixes): three faults of its new tests, none of the pool's. The
   class-failure case asked for more real-time workers than Linux's new limit allows; the fuzz's count of
   failed class calls missed those of a pool of one worker, whose start they refuse; the M22b case under
   `TimedSpin` expected a timed wait that need not come. Before the next push the runners were rehearsed
   on this Mac, which found one more (the adaptive case could miss its hold): the tests at P up to 8, 4,
   3 and 2, repeated, also with every core busy, and an emulated Linux (4 usable CPUs, the real-time
   class refused, then granted; the park's return as the futex's).
-- *Run 5, at 2eec747:* two cases on the runners again, neither a fault of the pool's. Under
+- *Run 5, at 361decc:* two cases on the runners again, neither a fault of the pool's. Under
   ThreadSanitizer the spin-count fallback's bound was too tight (a sanitizer slows a wait's checks more
   than the measured spin), and on the 3-vCPU macOS runner a P6.1 case ended before each worker had read
-  both kinds of block. Both now wait, within a bound, for what they check (d52292d). The rest passed:
+  both kinds of block. Both now wait, within a bound, for what they check (979ef2a). The rest passed:
   build-test 744/744 with clang and with GCC, float 742/742, rtsan 743/743, the `SCHED_FIFO` step (5
   cases, 31,639 assertions), `macos-pools` (21 cases, 54,469 assertions) and the sanitizers' first
   shard; the second was cancelled by the next push.
-- *Run 6, at d52292d:* green in every job. Build-test 744/744 with clang and with GCC and 730/730 on
+- *Run 6, at 979ef2a:* green in every job. Build-test 744/744 with clang and with GCC and 730/730 on
   macOS, tsan 114/114, rtsan 743/743, float 742/742, the sanitizers' shards 370/370 each, the
   `SCHED_FIFO` step (5 cases, 31,645 assertions) and `macos-pools` (21 cases, 54,433 assertions).
-- *Run 7, at 4076157* (7266937 and e5ed9a7, with `main` at 053772b): green in every job that finished; the
+- *Run 7, at 9b9cdc1* (33f9353 and 6217484, with `main` at e917e69): green in every job that finished; the
   next push stopped rtsan and the sanitizers' two shards.
-- *Run 8, at 539ba4b* (this entry's first version, docs only): one P6.1 case failed on the 3-vCPU macOS
+- *Run 8, at e4fa670* (this entry's first version, docs only): one P6.1 case failed on the 3-vCPU macOS
   runner, "the caller on a different thread every block". Neither worker ran a unit in its 360 blocks; the
   whole case took 0.36 s. A count of blocks had been too short a bound there twice before (P3.3's fork case
   and run 5's facts case), so every loop of the two pool files that runs on until a worker has taken part is
-  now bounded by time (c13ac25). The cases also require every worker ready first, so that a repeat would
+  now bounded by time (6d14493). The cases also require every worker ready first, so that a repeat would
   tell a starved worker from one the pool left out. The failure could not be made here, with up to 28
   threads spinning at the workers' own class.
-- *Run 9, at c646e2f:* green, all 18 checks (GitHub had no runner for one macOS job, run again). Merged.
+- *Run 9, at 9c4a5e1:* green, all 18 checks (GitHub had no runner for one macOS job, run again). Merged.
 
-**After the merge** (`m3/p6-2-second-wake`): one more P6.1 case, from main's CI at 328b571 (the float job on 4
+**After the merge** (`m3/p6-2-second-wake`): one more P6.1 case, from main's CI at 0c03fb7 (the float job on 4
 vCPUs). "The parking pool's second wake", its spin pool's part: 1 worker of 3 arrived in the first job,
 after its 10 s limit.
 - The cause: that part ran with a 2 ms spin cap. A caller that loses its core for 2 ms between
@@ -6032,9 +6040,9 @@ after its 10 s limit.
   (`scripts/docs_check.py`), and the M patches still apply.
 - Tests: ctest 730/730 (168 s), pytest 667 passed and 2 skipped (dev, M2 Pro).
 
-**The check's findings** (2026-12-21, on 36701b5's tree but for a few lines of its tests: two reviewers,
+**The check's findings** (2026-12-21, on 8366716's tree but for a few lines of its tests: two reviewers,
 one of the pool and one of its evidence, then one verifier who re-ran what could be run): 17 findings,
-all confirmed, none a wrong bit, a race or a hang. Fixed in one batch (6afd9a9), so no second round:
+all confirmed, none a wrong bit, a race or a hang. Fixed in one batch (cde1af3), so no second round:
 - *Code:*
   - A1: both backoffs counted every evidence block after a restore or a step up. Threads on demand run
     light blocks below the cap, which say nothing of whether the cap that failed holds now. In a
@@ -6103,7 +6111,7 @@ bits are the twin's.
 - W7 and W8 are ctest's: W7 does not compile (`mutant_W7_compile`, in every ctest run) and
   RealtimeSanitizer stops W8 (`mutant_W8_wake`, CI's Linux rtsan job).
 
-**Report-only numbers** (`bdsm_pool_bench`, the release build at e5ed9a7; 7 interleaved rounds under the
+**Report-only numbers** (`bdsm_pool_bench`, the release build at 6217484; 7 interleaved rounds under the
 lock, the 1-minute load 3.8-4.9 at the rounds' starts; `artifacts/m3/p6/p6-2/logs/ev2-bench.log`):
 - *A wait's cost* on one thread, medians in ns, with minima in parentheses:
 
@@ -6152,16 +6160,16 @@ lock, the 1-minute load 3.8-4.9 at the rounds' starts; `artifacts/m3/p6/p6-2/log
   us (2.2 and 7.4 there), and a back-to-back `begin_block` 0.04-0.29 us.
 
 **Tests** (M2 Pro, each heavy run under the lock):
-- At c13ac25, dev: ctest 730/730 in 162 s, pytest 667 passed and 2 skipped in 64 s, no warning; with 14
+- At 6d14493, dev: ctest 730/730 in 162 s, pytest 667 passed and 2 skipped in 64 s, no warning; with 14
   threads spinning at the workers' own class and P up to 3 and 4, `test_block_pool` 0 of 4 runs fail and
   `test_realtime_pool` 0 of 6.
-- At d52292d, dev, rehearsing CI's runners: `test_realtime_pool` at P up to 4 and 3 on a quiet machine,
+- At 979ef2a, dev, rehearsing CI's runners: `test_realtime_pool` at P up to 4 and 3 on a quiet machine,
   and at P up to 8, 4 and 3 with 12 busy loops, 0 of 15 runs fail; `test_block_pool` with the loops, 0
   of 2.
 - The pools' six test binaries and the bench's smoke run, in each build with `-Werror` and no warning,
-  at d52292d's tests: release (`test_realtime_pool` 84,490 assertions, `test_block_pool` 243,493);
+  at 979ef2a's tests: release (`test_realtime_pool` 84,490 assertions, `test_block_pool` 243,493);
   RealtimeSanitizer (Homebrew clang 23), no report; ThreadSanitizer (the same clang, P up to 8), 0
-  reports, with one failure, the priority case's control. After 7266937 `test_realtime_pool` passes
+  reports, with one failure, the priority case's control. After 33f9353 `test_realtime_pool` passes
   there too.
 - ASan with UBSan and GCC ran in CI only, on Linux.
 
@@ -6197,7 +6205,7 @@ different instruments and uses", in language that "sounds like a human written t
 
 - **What it is.** `docs/field-guide/field-guide.pdf`, 419 pages: 14 chapters in four parts (the
   physical model, the piano, the parallel engine, uses and instruments), a glossary and a map of the
-  repository. It describes `main` at 328b571 and says so. Each chapter tells what is built and what is
+  repository. It describes `main` at 0c03fb7 and says so. Each chapter tells what is built and what is
   only designed, gives the alternatives and why they were rejected, and ends with "Notes and
   sources", which lead from its statements to DESIGN.md, the ADRs, this log and the commits. Build:
   `latexmk -pdf field-guide.tex` in that folder (TeX Live 2026); the PDF is in the repository, LaTeX's
@@ -6248,12 +6256,12 @@ five pull requests, four of these for two that change nothing but ADRs.
   nightly do not. actionlint passes. On GitHub, two trial pull requests,
   closed since: two documents (#47), the four Mac jobs skipped; the same and a line in `config.hpp` (#48), all four queued.
 
-### CI: the ASan job on two runners (2026-12-21; your decision of that day, open question 30) — merged as 299d4e5 (PR #21)
+### CI: the ASan job on two runners (2026-12-21; your decision of that day, open question 30) — merged as 2dfe554 (PR #21)
 
 CI's `sanitizers` job (Debug ASan on ubuntu-24.04: 4 vCPUs, 16 GB) ran every test on one runner and
 had outgrown its limit. ctest keeps about seven tests running at once there, so its time is the
 tests' whole work over that. It took 40 minutes on a fast runner (P3.1) and 79 on a slow one (P6.1's
-PR, its tests a median 1.9 times as long). Main's run at a14b247 was cancelled at the 90-minute limit
+PR, its tests a median 1.9 times as long). Main's run at ca97b8a was cancelled at the 90-minute limit
 with 555 of 613 tests done: its cache had been evicted (the repository's 10 GB of caches is full), so
 its build took 12.6 minutes. P3.3's PR passed in 89 minutes only under the 120-minute limit it set.
 
@@ -6284,7 +6292,7 @@ its build took 12.6 minutes. P3.3's PR passed in 89 minutes only under the 120-m
   still under the limit. A split balanced by measured weights (`ctest --tests-from-file` from a short
   list) would cap that near 45 minutes, but it gains only 1-2 minutes today, so it waits until a
   shard's ctest passes about 60 minutes.
-- **CI's first run** (PR #21, at 997efb6, 2026-12-21), against one runner's 89.5 minutes on PR #19
+- **CI's first run** (PR #21, at 7d03b49, 2026-12-21), against one runner's 89.5 minutes on PR #19
   (ctest 85.4, a warm cache):
 
   | shard | job | build | ctest | its longest test |
@@ -6301,36 +6309,36 @@ its build took 12.6 minutes. P3.3's PR passed in 89 minutes only under the 120-m
     fixed in P3.3's test (its entry's "CI on PR #21"); the split did not cause it, since the case
     runs alone on its runner either way (RUN_SERIAL).
 
-### P6.1: the block pool, the shared mechanics and the non-real-time pool, on synthetic jobs (ADR-0003 5.2-5.4, 5.7, 5.8; P6's plan) — merged as a14b247 (PR #20)
+### P6.1: the block pool, the shared mechanics and the non-real-time pool, on synthetic jobs (ADR-0003 5.2-5.4, 5.7, 5.8; P6's plan) — merged as ca97b8a (PR #20)
 
 P6's second sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.1; open question 30 decided it),
-on `m3/p6-1` from 5a48ae3, built by four builders in turn. The API tier: validation written with the
+on `m3/p6-1` from 4045afb, built by four builders in turn. The API tier: validation written with the
 code, a fuzz test (the lifecycle fuzz) and one check, whose findings are fixed in one batch; no
-adversarial loop. The one check ran at c30f697 (2026-12-21); its findings and their fixes are below.
+adversarial loop. The one check ran at 7a58094 (2026-12-21); its findings and their fixes are below.
 The commits:
-- 37afb15: two comment lines in `executor.hpp`'s `run()` doc, "an executor publishes exactly the cap
+- 7ba0168: two comment lines in `executor.hpp`'s `run()` doc, "an executor publishes exactly the cap
   `run` is given" (G1): the one core change, comments only (`docs_check` OK, so no Leg B), with
   `M6b.patch`'s hunk header moved from line 376 to 378 (its content unchanged);
-- f602899: `escape.hpp`, the escapes' marks moved out of `park_wait.hpp` byte for byte;
-- b21e787, a671fb7, 3e4a14e: `topology.hpp`, `fork_guard.hpp` and `thread_class.hpp`, with
+- 9e587c6: `escape.hpp`, the escapes' marks moved out of `park_wait.hpp` byte for byte;
+- cf73753, 01148a6, 351233b: `topology.hpp`, `fork_guard.hpp` and `thread_class.hpp`, with
   `test_pool_platform.cpp`;
-- 64fc16b: `bdsm_pool_facts` and the "Pool facts" step in CI's pool jobs and `ci_local.sh`;
-- b23a489, 71f696c, 6377a56: fixes from builder 1's own review;
-- 16f698d: `block_pool.hpp` (`BlockPool<Wait, Holds>`, `OfflinePool`), its header check and the first
-  four cases; 053b7bb: comments;
-- 9f4e5ab: a defect the tests found in the pool, fixed (below, for review);
-- 1415781: `test_block_pool.cpp`'s 22 cases on both pools, with `block_pool_fixture.hpp`;
-- a0086c0 and ef93b02: the mutants W1-W6 as checked patches; 65c168c: `bdsm_pool_bench`; e2d3bf0:
+- ef1a650: `bdsm_pool_facts` and the "Pool facts" step in CI's pool jobs and `ci_local.sh`;
+- 2094158, 437dad3, bf1da84: fixes from builder 1's own review;
+- 50f80f4: `block_pool.hpp` (`BlockPool<Wait, Holds>`, `OfflinePool`), its header check and the first
+  four cases; 7e791f1: comments;
+- 4719a38: a defect the tests found in the pool, fixed (below, for review);
+- 2e7de56: `test_block_pool.cpp`'s 22 cases on both pools, with `block_pool_fixture.hpp`;
+- 4ab8431 and f715f09: the mutants W1-W6 as checked patches; 4a456cd: `bdsm_pool_bench`; 08041a5:
   CI's notes;
-- c30f697: this entry, before the check;
-- the check's findings, fixed in one batch (below): 7d00ba5 (the write-up, comments only), afea784
-  (the rest rule's `rest_min`), 9f75574 (the facts' slots at the seq's wrap), 979e867 (ci.yml's rtsan
+- 7a58094: this entry, before the check;
+- the check's findings, fixed in one batch (below): e3a638b (the write-up, comments only), c2624d8
+  (the rest rule's `rest_min`), c4bd02b (the facts' slots at the seq's wrap), c0a459d (ci.yml's rtsan
   note), and this entry's update.
 
 Each commit's message has its details and numbers. Evidence is in the worktree's
 `artifacts/m3/p6/p6-1/` (gitignored): each builder's `notes-builder<n>.md`, `logs/` (each locked run's
-wait, run time and 1-minute load beside its output), `mutants.md` and `bench/`. Since 5a48ae3 the core
-differs only by 37afb15's two comment lines; P6.1 adds no job arithmetic. In all +7,666 lines in 28
+wait, run time and 1-minute load beside its output), `mutants.md` and `bench/`. Since 4045afb the core
+differs only by 7ba0168's two comment lines; P6.1 adds no job arithmetic. In all +7,666 lines in 28
 files before this entry (the plan: about 6,500); +7,902 in the same 28 files with the check's fixes.
 
 **What** (`pools/`, header-only, `bdsm::pools`; the plan's interface names where it has them):
@@ -6371,7 +6379,7 @@ files before this entry (the plan: about 6,500); +7,902 in the same 28 files wit
   real-time pool), and a worker whose class does not read back is only reported; added beyond the
   sketch: `BlockInfo`, `WorkerPhase`, `WorkerCounts`, `ParticipantRecord`, the `block_word` helpers.
 
-**The defect the tests found** (9f4e5ab, for review). A parking pool's `run()` made its once-per-block
+**The defect the tests found** (4719a38, for review). A parking pool's `run()` made its once-per-block
 rejoin wake whenever any worker was in an early park, and that count also held workers still asleep
 in an early park from the block before (the next `begin_block` wakes them, but they may not have run
 when that block's first `run()` looks). So the block's one rejoin wake could be spent on them, and
@@ -6386,7 +6394,7 @@ The rejoin case now holds workers across the block boundary, so the old form fai
 
 | Check | Result |
 | --- | --- |
-| Identity, `BlockPool<SpinWait>` at P = 1 to the cores (8 here), `OfflinePool` at 1-8 and at the cores + 2 | the twin's bits, with blocks at random P (a fifth at P = 1), random caps per job, every seventh block from a nonblocking block function, early parks with second wakes, forced rests and the pool stopped; every worker ran units at P up to the cores (coverage asserted; above them it is not, and workers ran 53-58% of the units at P = 14 in builder 3's asan, rtsan and g++-16 runs and three dev runs at ef93b02). A longer run, 20,000 jobs per configuration (about 8,700 blocks): the bits at P = 1-8 (spin) and 1-14 (offline) |
+| Identity, `BlockPool<SpinWait>` at P = 1 to the cores (8 here), `OfflinePool` at 1-8 and at the cores + 2 | the twin's bits, with blocks at random P (a fifth at P = 1), random caps per job, every seventh block from a nonblocking block function, early parks with second wakes, forced rests and the pool stopped; every worker ran units at P up to the cores (coverage asserted; above them it is not, and workers ran 53-58% of the units at P = 14 in builder 3's asan, rtsan and g++-16 runs and three dev runs at f715f09). A longer run, 20,000 jobs per configuration (about 8,700 blocks): the bits at P = 1-8 (spin) and 1-14 (offline) |
 | Dead pools | in the fork children: `quiesce` at once, 8 blocks at P on the caller alone with the twin's bits and no wake, `start` refused, `stop` forgets the threads; the parent's pool unaffected |
 | G1 | every participant's `JobCall` carries the cap given, at every cap, on both pools (3 rounds), and a cap above its block's |
 | `misuse_fuzz`, `nested_run_check`, `wrap_check`, R12 | on both pools: refusals as documented, the twin's bits |
@@ -6409,7 +6417,7 @@ The rejoin case now holds workers across the block boundary, so the old form fai
   from a quiet pool, with a worker held inside `fn` and with a block open; *the statistics' sequence*;
   *the block's facts and kind*; *no allocation after `start`* on any thread (T5's hook).
 
-**The mutants** (a0086c0, ef93b02; patches of `block_pool.hpp` in `scripts/mutants`, each built from
+**The mutants** (4ab8431, f715f09; patches of `block_pool.hpp` in `scripts/mutants`, each built from
 `test_block_pool.cpp` and run against the case tagged with its number; `scripts/mutants/run.sh`'s table,
 2026-12-21, in `artifacts/m3/p6/p6-1/mutants.md`). Every mutant is caught in each build it runs in:
 
@@ -6426,10 +6434,10 @@ The rejoin case now holds workers across the block boundary, so the old form fai
 
 P3's M5-M22b in the same run are caught as at P3.2 (M5 by TSan, 518 reports), and the controls (the
 real headers' checks) pass in both builds. Two throwaway mutants of the pool's own lines are caught
-too, not kept as patches: 9f4e5ab reversed (R1: the rejoin case, no worker in the second job) and
+too, not kept as patches: 4719a38 reversed (R1: the rejoin case, no worker in the second job) and
 `end_block` without its seq check (S1: the statistics' sequence, the late worker counted).
 
-**Report-only numbers** (`bdsm_pool_bench`, the release build at e2d3bf0; 7 interleaved rounds under the
+**Report-only numbers** (`bdsm_pool_bench`, the release build at 08041a5; 7 interleaved rounds under the
 lock, the 1-minute load 6.96-7.58 at the rounds' starts; `artifacts/m3/p6/p6-1/bench/summary.md`).
 Medians, with minima in parentheses, in microseconds, for W = 1, 3 and 7 workers:
 
@@ -6456,7 +6464,7 @@ minus `cntvct_el0` equals the commpage's offset; a time-constrained thread reads
 QoS (EPERM), as one given a raw priority is (read-platform 1.7's open question); a worker's first touch
 of 256 KB of stack faults 16 pages, a later use 0; `;` starts a comment in Apple's arm64 assembler.
 
-**The check's findings** (one independent check at c30f697, the API tier's, 2026-12-21: dev and repeats
+**The check's findings** (one independent check at 7a58094, the API tier's, 2026-12-21: dev and repeats
 in random order, TSan at P = 1-8 and RealtimeSanitizer on the pools, the W rows of the mutant table,
 negative controls of `-Werror=function-effects`, lifecycle sequences beyond the fuzz, and two scratch
 programs on the rest rule; `artifacts/m3/p6/p6-1/check/`, `notes-check.md`). Fixed in one batch, each
@@ -6470,9 +6478,9 @@ code finding with a test that fails first (`fix/`, `logs/fix-*`):
     the process's context switches came to 43.5-45.2% of the workers' blocks, and `begin_block`'s
     median to 2.0-2.1 us. `rest_min` is now 10 us, past the library's poll (libc++ polls 4 us before
     `__ulock_wait`): rested 0.017-0.018%, no retry, context switches 0.15-0.29%, the workers in
-    99.95-99.98% of their blocks, `begin_block`'s median 0.28 us (afea784; the new case "the rest rule,
+    99.95-99.98% of their blocks, `begin_block`'s median 0.28 us (c2624d8; the new case "the rest rule,
     back to back in blocks shorter than 100 us", which also fails under W4: no rest). Over block
-    lengths of 3-500 us (afea784's message): from 8 us up nearly every rest blocks; in 3 us blocks a
+    lengths of 3-500 us (c2624d8's message): from 8 us up nearly every rest blocks; in 3 us blocks a
     rest cannot block (the library's poll outlasts the block) and the retries sit out 3-4% of the
     workers' blocks, 45% before; at 150 and 500 us nothing changed. A `rest_min` of 0 is no fix: every
     park that waited would count, and back-to-back workers would never rest.
@@ -6483,26 +6491,26 @@ code finding with a test that fails first (`fix/`, `logs/fix-*`):
     interval's stamps there; once every 2^30 blocks, 8-16 days at 48 kHz in 32-64-sample blocks.
     `kMaxSeq` is now 2^30 - 2, `block_word::slot()` names the slot for both writer and reader, a
     static_assert pins the alternation (it rejects 2^30 - 1), and a case checks the encoding around the
-    wrap (9f75574).
-- *Write-up* (7d00ba5, 979e867): `block_pool_fixture.hpp`'s header block and three group banners,
+    wrap (c4bd02b).
+- *Write-up* (e3a638b, c0a459d): `block_pool_fixture.hpp`'s header block and three group banners,
   reflowed by clang-format, restored; `begin_block` "wakes" whenever a worker has counted itself as a
   sleeper, so `BlockStats::wakes` counts `notify_all` calls (a system call only with a worker in its
   wait); ENFORCED's rest bound is 2 x `rest_after` + 50 ms of processor time, a margin; a pool is dead
   in a forked child only once `install_fork_guard()` has run (never in the plugin); ci.yml's rtsan note:
   every call of `begin_block`, `run` and `end_block` is a real-time context there, so a blocking call
   outside the two escapes is reported; `pools/header_check.cpp` has its header block.
-- *Held, nothing to fix:* 9f4e5ab (each worker's tag, and only the open block's counts; at most a stale
+- *Held, nothing to fix:* 4719a38 (each worker's tag, and only the open block's counts; at most a stale
   relaxed read in one `run()`, which the job code absorbs and the next `run()` retries); the
   interface's departures; the mechanics against the plan and ADR-0003 5.2-5.4, 5.7, 5.8 and P6's note;
   the escapes (negative controls: a yield or `notify_all` planted in `begin_block`, `end_block` or `run`
   fails to compile, as does the rejoin enabled in a spin pool or `quiesce()`/`stop()` from a job).
 
-**Tests** at ef93b02:
-- ctest (dev) 594/594 in 94 s (560 at 5a48ae3): `test_pool_platform` 10 cases, `test_block_pool` 22,
+**Tests** at f715f09:
+- ctest (dev) 594/594 in 94 s (560 at 4045afb): `test_pool_platform` 10 cases, `test_block_pool` 22,
   `pool_facts_smoke`, `pool_bench_smoke`. Every new case has a `TIMEOUT`; the threaded ones are in the
   tsan label and `RUN_SERIAL`, and each that spins runs under the watchdog. pytest 628 passed, 2
   skipped (612 before: `test_mutants.py`'s 16 new cases, two per W patch).
-- `scripts/ci_local.sh`, one job at a time, each under the shared lock, at e2d3bf0 (ef93b02 changes only
+- `scripts/ci_local.sh`, one job at a time, each under the shared lock, at 08041a5 (f715f09 changes only
   the table's script), all PASS:
   - apple (dev, -Werror) 594/594 in 90 s;
   - release (-Werror, a full build with no warning) 594/594 in 94 s;
@@ -6517,11 +6525,11 @@ code finding with a test that fails first (`fix/`, `logs/fix-*`):
   The one case that runs only in Debug builds skips outside them by design (every job but asan), and
   tsan also skips the `ParkWait` case above the cores, by design too.
 
-**Tests** after the check's fixes, at 979e867 (this entry's update changes docs only), each heavy run
+**Tests** after the check's fixes, at c0a459d (this entry's update changes docs only), each heavy run
 under the lock:
 - ctest (dev) 596/596 in 94 s, no warning (two new cases in `test_block_pool`, 24 now); pytest 628
   passed, 2 skipped. clang-format clean over the tree.
-- The block pool's cases elsewhere, at 9f75574: TSan (LLVM 23, -Werror, P = 1-8) `test_block_pool` 24
+- The block pool's cases elsewhere, at c4bd02b: TSan (LLVM 23, -Werror, P = 1-8) `test_block_pool` 24
   cases (155,532 assertions: the spin pool's identity at P = 1-8, `OfflinePool`'s at 2 and 4),
   `test_pool_platform`, `test_park_wait` and the two tools' smoke runs, 0 reports; RealtimeSanitizer
   (LLVM 23, -Werror) `test_block_pool` (229,582 assertions) and `test_pool_platform`, no report; the
@@ -6535,7 +6543,7 @@ under the lock:
 - Not re-run: release, float and the whole asan, tsan, rtsan and gcc jobs (the fixes change one
   constant, one helper and comments in `block_pool.hpp`, and add two cases).
 
-**CI's first run** (PR #20, at f1339b8 with `main` merged in, 2026-12-21). Every Linux branch and
+**CI's first run** (PR #20, at 136a048 with `main` merged in, 2026-12-21). Every Linux branch and
 macOS 15's AppleClang 17 compiled; three of the pool's cases failed on CI's runners, none by a bit:
 - *The rest rule on Linux* (build-test linux-clang and linux-gcc, tsan, rtsan and float: "the rest
   rule, back to back"). The pool's own measure held: in the linux-clang job each worker's longest
@@ -6564,7 +6572,7 @@ macOS 15's AppleClang 17 compiled; three of the pool's cases failed on CI's runn
   conditions forced on, under the test's own compile command (`-fsyntax-only`). Their results wait for
   the next CI run.
 
-**Main's CI at 224bb9d** (P3.3's merge, 2026-12-21). The macOS job failed one check of the short
+**Main's CI at 41c9bad** (P3.3's merge, 2026-12-21). The macOS job failed one check of the short
 blocks' rest case: on the 3-vCPU runner at P = 3, `OfflinePool`'s worker 2 took no rest in 2 s of
 20 us blocks (62,067 joins, no rest, no retry), where the case required one per worker. Its other
 checks held, and the spin pool's workers rested.
@@ -6590,7 +6598,7 @@ checks held, and the spin pool's workers rested.
   - *Decided 2026-12-21:* P6.2 makes the rule exact on Linux, not P6.1 (open question 30's "Your
     answers after P6.1's CI"); until then the Linux tests report what P6.2 will check. *Done in P6.2:*
     the first way, a park on the futex itself, after a 4 us poll; it needed no annotations.
-- *9f4e5ab* (above): the check found it correct; review still welcome.
+- *4719a38* (above): the check found it correct; review still welcome.
 - *Back-to-back blocks of a few microseconds* (the check's first finding, above): a rest cannot block
   where the library's poll (4 us in libc++) outlasts what is left of the block, so there the workers
   sleep only by chance, and the retries sit out 3-4% of their blocks (3 us measured). Harmless to the
@@ -6625,12 +6633,12 @@ checks held, and the spin pool's workers rested.
   `wakes` and the observer's note_wake count the calls; P6.2's records and stall detector should know it.
 - *The 3-vCPU macOS runner*: CI's first run failed one case there, "the parking pool's second wake"
   (above), P3.3's PR one more, the fork case, whose count of blocks after a fork is now a time bound
-  (P3.3's "CI at 5279a3f"), and main's run at 224bb9d the short blocks' rest case (above). The spin
+  (P3.3's "CI at 75527e6"), and main's run at 41c9bad the short blocks' rest case (above). The spin
   cases run at P <= 3 there, G1 runs `OfflinePool` at 8 (a 10 s deadline per cap), and every bound is
   a margin (`kSlow` x5 under sanitizers and in debug).
 - *The rest rule meets tests that hold workers:* a worker held in `fn` for 100 ms rests at its next
   block, so the hold and fork cases raise `rest_after`.
-- *`M6b.patch`* moved with 37afb15's comment: if P3.3 or P3.5 edits `executor.hpp` above its line, it
+- *`M6b.patch`* moved with 7ba0168's comment: if P3.3 or P3.5 edits `executor.hpp` above its line, it
   needs the same refresh at the rebase (`test_mutants.py` fails until then). The W patches move with
   any edit to `block_pool.hpp` above their lines (`artifacts/m3/p6/p6-1/make_w_patches.py` regenerates
   them).
@@ -6647,13 +6655,13 @@ checks held, and the spin pool's workers rested.
 - The test pool keeps its own copy of the mechanics until after P3.6 (the plan).
 - Renders: none (P6.1 adds no sound).
 
-### P6.0: the macOS deployment target, macOS 11 (ADR-0003 5.6; P6's plan) — merged as 5a48ae3 (PR #16)
+### P6.0: the macOS deployment target, macOS 11 (ADR-0003 5.6; P6's plan) — merged as 4045afb (PR #16)
 
 P6's first sub-step, its own PR as the plan asks (`artifacts/m3/p6/P6-plan.md`, P6.0). macOS 11 is
 the minimum (ADR-0003 5.6; your answer to its question 6(b), 2026-12-07): the pools' parking
 (libc++'s atomic wait) and P6.3's workgroups need it. No file set a target, so every compiler here
 built for its SDK's macOS 27 (`minos 27.0` from Apple clang 21, Homebrew clang 23 and GCC 16
-alike), and a call to an API newer than macOS 11 went unnoticed. 6e50893:
+alike), and a call to an API newer than macOS 11 went unnoticed. e438e55:
 - `CMakeLists.txt`: `CMAKE_OSX_DEPLOYMENT_TARGET` 11.0, set before `project()` as a cache entry, so
   that the core, the tests, the benchmarks, bdsmcore and the plugins build alike. A `-D` value is
   kept; an empty one, which CMake left in every tree configured before, is replaced, so an existing
@@ -6671,7 +6679,7 @@ The commit message has the details and numbers; the logs, JSON and tables are in
 | --- | --- |
 | `scripts/ci_local.sh`'s default jobs, and embedded, plugins and plugins-rtsan, with `BDSM_CMAKE_ARGS=-DBDSM_WERROR=ON` | No availability error, and 0 compiler warnings on macOS. ctest: apple (dev) 560/560, release 560/560, float 558/558, rtsan 559/559, gcc 560/560 (in each, one test skips by design outside Debug), asan 557/557, tsan 41/41 (two skip by design). lint: clang-format and ruff clean; clang-tidy 23's 228 style findings are the base's, line for line. python: pytest 612 passed, 2 skipped (no test is marked slow: the whole suite), the reference renders; python-float: sample type float, 612 passed, 2 skipped. plugins: 19/19 plugin-layer tests, pluginval at strictness 8 on the VST3 passed; plugins-rtsan (Homebrew clang 23 for C and C++): 19/19. embedded in CI's form, without -Werror (with it, the base and this tree stop on the same 9 errors): its 33 GCC warnings, the three ELFs' text, data and bss and the `nm` checks are the base's |
 | The binaries | `minos 11.0` (sdk 27.0): the tests, `bdsm_bench`, bdsmcore (both precisions), the VST3, the AU and the Standalone. The core's 14 release objects equal the base's byte for byte but one byte each, LC_BUILD_VERSION's minos (27 to 11). Outside the core, libc++'s headers instantiate the iostream classes and `bad_function_call`'s vtable in the binary (the system's libc++ has them from macOS 12.3 and 15.4: `bdsm_bench` +7.1 KB), and the linker writes classic dyld info where it wrote chained fixups |
-| Leg B (`scripts/level0/run.sh eaa8e8e`; the base's trees `minos 27.0`, the work tree's 11.0) | tests: 558 in common in double and in float, 0 digests differ, the base against itself 0; 2,045,620,445 (double) and 2,036,707,815 (float) kernel passes in each tree. One status differs, in float: `mutant_M6a_straggler`, the planted protocol defect that must fail, ended in its watchdog (status 3) in the base and in its failed REQUIRE (Catch2's 42) in the work tree; it ends either way in both trees (160 runs: 42 in 6 of 80 base runs, 8 of 80 work runs). Scenes (quick): 108 runs per tree, 14,675,589,760 values, 0 differ both ways. Renders: 17, 0 differ |
+| Leg B (`scripts/level0/run.sh 24668c0`; the base's trees `minos 27.0`, the work tree's 11.0) | tests: 558 in common in double and in float, 0 digests differ, the base against itself 0; 2,045,620,445 (double) and 2,036,707,815 (float) kernel passes in each tree. One status differs, in float: `mutant_M6a_straggler`, the planted protocol defect that must fail, ended in its watchdog (status 3) in the base and in its failed REQUIRE (Catch2's 42) in the work tree; it ends either way in both trees (160 runs: 42 in 6 of 80 base runs, 8 of 80 work runs). Scenes (quick): 108 runs per tree, 14,675,589,760 values, 0 differ both ways. Renders: 17, 0 differ |
 | A/B (read-tests.md 5.1, report-only): `BM_EngineStub` /0, /10, /88 and `BM_DamperTypical` /0, /2, 10 interleaved rounds of 3 x 0.5 s, release, double | head/base, min 0.991-1.006 (geomean 0.996), median 0.997-1.005 (geomean 1.003); the 1-minute load 4.72-7.34 over the 20 runs (median 5.40), each round's in the commit message. The whole suite once per binary: 215 compared with `bench/baseline.json`, none above +15%; its five largest single-run differences, in 6 interleaved rounds: min 0.987-1.015, median 0.983-1.003 |
 
 Left as they are, for review:
@@ -6681,14 +6689,14 @@ Left as they are, for review:
 - No CI step checks the macOS binaries' `minos`; one would catch a later preset or flag that
   overrides the target. Not added: P6.0 changes only the build files.
 
-### P3.1: the check's harness: Leg B's tools, T21's scene library, the records and the lockstep driver (ADR-0003 7.3, 7.4; P3's plan) — merged into `main` as aaa1f50 (PR #9)
+### P3.1: the check's harness: Leg B's tools, T21's scene library, the records and the lockstep driver (ADR-0003 7.3, 7.4; P3's plan) — merged into `main` as 327e57c (PR #9)
 
-Branch `m3/p3` from `milestone/m3` at 2de9fec, built by three builders in turn (the plan,
+Branch `m3/p3` from `milestone/m3` at 0e231d0, built by three builders in turn (the plan,
 `artifacts/m3/p3/P3-plan.md`, its P3.1; question 29 decided it):
-- Leg B's tools and the core seams: a5f88f8, 3143cd5, 5fbeaf9, 5fb2c87, 0a68b55, 6d5ee8b;
-- the scene library: 356d877, 2856523, c560a01, 1c74f7d, 53c2fed;
-- the records and the driver: 79b8cfd, be02319, 49be53c;
-- the independent check's finding, fixed: c5b41b1 (every bank's modes in every sample's records;
+- Leg B's tools and the core seams: 8cad26d, 66f28ce, 6305456, 9302164, d6f2458, a5f5f4b;
+- the scene library: b7ac78e, 1922288, 4adb63c, fed2e35, b53e738;
+- the records and the driver: b44588c, f8e8391, d60f634;
+- the independent check's finding, fixed: 8f02db2 (every bank's modes in every sample's records;
   "The check's finding", below).
 
 Each commit's message has its details and numbers. Evidence is in `artifacts/m3/p3/p3-1/`
@@ -6698,7 +6706,7 @@ in `fix1/`. P3.1 changes nothing in the audio path: its one change to `core/` is
 declaration in five classes.
 
 **What:**
-- *The core seams* (a5f88f8): `friend struct ClusterTestAccess;` in `Cluster` (declared before it,
+- *The core seams* (8cad26d): `friend struct ClusterTestAccess;` in `Cluster` (declared before it,
   as `SubstepTestAccess` is), `TwoAxisBridge`, `KeyChord`, `BridgeKey` and `StringKey`. The struct
   is defined once, in `tests/cpp/t21/records.hpp`.
 - *Leg B's tools* (`scripts/level0`):
@@ -6706,13 +6714,13 @@ declaration in five classes.
     patch was regenerated with `make_patch.py`. In a scratch program of 8 threads × 1,000 folds,
     the old header lost 3,883 of 8,000 passes and drew 4 TSan races; the new one gives the serial
     digest. `test_kernel_digest` (tsan label) keeps the check.
-  - A defect, found on the way and fixed (5fbeaf9). The hook's `word()` was FNV-1a alone, which
+  - A defect, found on the way and fixed (6305456). The hook's `word()` was FNV-1a alone, which
     leaves a difference in a value's sign bit in bit 63, so two such differences in one kernel
     pass cancelled. It now folds the high half down (`h ^= h >> 32`). A test fails 5 of its checks
     on the old `word()`.
     - So P5a's and P5b's kernel digests could miss an even number of sign-only differences in one
       pass. `test_simd` checks the kernels' signs bit for bit, so P5b's signed-zero findings stand.
-    - Kernel digests saved before 5fbeaf9 do not compare with later ones. `run.sh` builds both
+    - Kernel digests saved before 6305456 do not compare with later ones. `run.sh` builds both
       trees with the working tree's header, so its comparisons are unaffected.
   - `scene_digest.cpp`, the public-API scene digest in the form of P5b's harness, compiled
     unchanged against both trees.
@@ -6724,7 +6732,7 @@ declaration in five classes.
     - `run.sh` builds it against each tree; `digests.py` gains `scenes` and `localize`;
       `LEVEL0_TESTS`, `LEVEL0_SCENES` and `LEVEL0_SCENE_LENGTH` select the parts.
 - *T21's scene library* (`tests/cpp/t21/`: `scene.hpp`, `scenes.hpp`, `builders.hpp`, `proxy.hpp`,
-  `census.hpp`). There are 27 scenes, each a template on T, using only 2de9fec's public API:
+  `census.hpp`). There are 27 scenes, each a template on T, using only 0e231d0's public API:
   - `wired_key`;
   - `top_chord_ff_{2,5,10}`;
   - `damped_key_{43,60,84,89}_k{2,4}`;
@@ -6739,7 +6747,7 @@ declaration in five classes.
   Each scene has a quick, a TSan and a full length, each with its own schedule drawn from
   mt19937_64's raw output. Every TSan cut holds every event kind of its scene and every phenomenon
   of its quick run, and restrikes only caught hammers. The typical and wired builders moved out of
-  `bench/` (356d877). `census.hpp` counts a schedule's events and a run's phenomena.
+  `bench/` (b7ac78e). `census.hpp` counts a schedule's events and a run's phenomena.
 - *The records* (`t21/records.hpp`):
   - What they hold per sample: every cluster's step vectors through `ClusterTestAccess` (R0H,
     rhs_h, delta0, Delta, ge and Z_H per host row; phi, f_start, f_end and e_S per solver port;
@@ -6788,15 +6796,15 @@ declaration in five classes.
 
 | Check | Result |
 | --- | --- |
-| Leg B, `run.sh 2de9fec` at 0a68b55 (Apple clang 21 -O2, 18 min) | tests: 478 in common, 0 differ in double and in float, 0 in NaN bits or zero signs alone, the base against itself 0; 766,231,900 kernel passes in the base. Scenes (quick, the 12 scenes then): 48 runs per tree, 808,323,896 values, 0 differ both ways. Renders: 17, 0 differ |
-| Leg B, scenes only, all 27 scenes, against 2de9fec (builder 2) | the TSan cut and quick: 108 runs per tree, 14.7 G values hashed at quick, 0 differ base against itself and base against the branch |
-| Leg B's own mutant (2de9fec's `Cluster::energy()` summing strings before banks) | all 48 scene runs differ; `localize` names sample 2, `string_key0.fast.energy[0]`, …5129 against …5128 |
+| Leg B, `run.sh 0e231d0` at d6f2458 (Apple clang 21 -O2, 18 min) | tests: 478 in common, 0 differ in double and in float, 0 in NaN bits or zero signs alone, the base against itself 0; 766,231,900 kernel passes in the base. Scenes (quick, the 12 scenes then): 48 runs per tree, 808,323,896 values, 0 differ both ways. Renders: 17, 0 differ |
+| Leg B, scenes only, all 27 scenes, against 0e231d0 (builder 2) | the TSan cut and quick: 108 runs per tree, 14.7 G values hashed at quick, 0 differ base against itself and base against the branch |
+| Leg B's own mutant (0e231d0's `Cluster::energy()` summing strings before banks) | all 48 scene runs differ; `localize` names sample 2, `string_key0.fast.energy[0]`, …5129 against …5128 |
 | Leg A, the reference driven twice (`test_t21_reference`, default ctest) | 216 runs (27 scenes, double and float, 2 seeds of which the second under flush-to-zero, the quick length and the TSan cut): 488,576 samples and 15.9 G recorded words compared (7.6 G before every mode was recorded every sample), 0 differ, not even in NaN bits; final states 0 differ |
 | Leg A at full length (`BDSM_T21_SIZE=full BDSM_T21_SEEDS=2`, by hand) | 216 runs (full and TSan cut), 0 differ per sample and at the end; 2.69 M samples in the full runs, 82.9 G words; 170 s at 4 ctest jobs (158 s before every mode was recorded), the longest run `proxy_88_chord` in double, 29 s |
 | Leg A, injected changes (wired_key's and damped_key_60_k2's cuts, double and float) | one ulp in `f_end[0]` after sample 100's step: caught at 100 as `bridge_key0.cluster.f_end[0]`, that sample only. A contact force's zero sign at 380: caught at 380, that sample only. One ulp in the hammer's velocity before sample 24's step: caught at 24 (in double first in `phi[0]`; in float already in T3's energy before the step), then 488 samples, and 115 (double) and 119 (float) final states. A caught hammer's velocity set to -0 at 380: caught at 380, that sample only (the next step adds +0). A damper lifted with -0 against +0 at 300: caught at 300. NaNs of payload bits 29 and 30 in the hammer's velocity at 200 and in `f_end[0]` at 250: listed apart (312 samples and 3 final states, then 1 sample), and the runs pass. A group's snapshot one ulp up at 300, and after the last step (671): caught there (and the latter in the final hashes too). A mode changed in a candidate's last `end_block`: every sample agrees, the final hashes fail the run |
-| Leg A, a mode changed in place (the check's finding, fixed in c5b41b1; double and float) | One ulp in q, written in place after sample 100's step (no `set_state`, so nothing else recorded differs at 100), plain audits. Before the fix, in double: wired_key's string 0 mode 9, typical's mode 6 and damped_key_60_k2's mode 10 passed; wired_key's 20 and 43 were first reported at 110 (`f_end[1]`) and 248 (`phi[1]`); typical's board mode 5 at 101. Now each is caught at 100 and named, as `bridge_key0.cluster.string0.bank.q[9]` say. The check's scan, every mode of string 0 of wired_key (44), typical (96) and damped_key_60_k2 (44) and of typical's board (300), plain and drawn audits: 1,936 runs, each caught at 100 and named as the mode (before, in double and plain: 16, 38 and 15 never reported, 11, 7 and 6 later). Under flush-to-zero: a zero mode state's sign flipped (subnormal, all 6 zeros at 100), and a float mode set to a subnormal of bits 3 against 5, which a step reads as 0, both caught at 100, the latter only because a mode is read in T's own bits (read through the double accessor, it passes: FPCR.FZ flushes the conversion) |
+| Leg A, a mode changed in place (the check's finding, fixed in 8f02db2; double and float) | One ulp in q, written in place after sample 100's step (no `set_state`, so nothing else recorded differs at 100), plain audits. Before the fix, in double: wired_key's string 0 mode 9, typical's mode 6 and damped_key_60_k2's mode 10 passed; wired_key's 20 and 43 were first reported at 110 (`f_end[1]`) and 248 (`phi[1]`); typical's board mode 5 at 101. Now each is caught at 100 and named, as `bridge_key0.cluster.string0.bank.q[9]` say. The check's scan, every mode of string 0 of wired_key (44), typical (96) and damped_key_60_k2 (44) and of typical's board (300), plain and drawn audits: 1,936 runs, each caught at 100 and named as the mode (before, in double and plain: 16, 38 and 15 never reported, 11, 7 and 6 later). Under flush-to-zero: a zero mode state's sign flipped (subnormal, all 6 zeros at 100), and a float mode set to a subnormal of bits 3 against 5, which a step reads as 0, both caught at 100, the latter only because a mode is read in T's own bits (read through the double accessor, it passes: FPCR.FZ flushes the conversion) |
 
-**The check's finding** (the independent check of 2e5ba6a, 2026-12-19; fixed in c5b41b1). Leg A
+**The check's finding** (the independent check of dd6c1dd, 2026-12-19; fixed in 8f02db2). Leg A
 recorded a bank's modes every sample only for the hammers and the boards behind outputs (a bridge's
 or a `StringKey`'s: not typical's, `retune`'s or `subnormal`'s board, plain banks of their scenes).
 Every other bank's modes were in the final hashes alone, and a run with full records started only
@@ -6821,7 +6829,7 @@ draws; `b2/facts/`). All 24 configurations equal the review's records:
 The library's own scenes agree: full `proxy_8` 1,648, `proxy_8_detuned` and `proxy_88_chord` 1,702;
 quick 318 and 319. `test_t21_scenes` checks these numbers.
 
-**Tests** (ctest 480/480 at 2de9fec; pytest 556 passed, 2 skipped):
+**Tests** (ctest 480/480 at 0e231d0; pytest 556 passed, 2 skipped):
 - `test_kernel_digest` (2 cases, tsan label), `scene_digest_self_test` (level0).
 - `test_t21_scenes` (12 cases): every scene builds at every length in double and float; each TSan
   cut's event kinds and phenomena against its quick run; and the scenes' facts (the proxy's, the
@@ -6841,34 +6849,34 @@ quick 318 and 319. `test_t21_scenes` checks these numbers.
     a change after the last sample's records (the final hashes), a threaded part from sample 100,
     and the sizes' parsing.
 - `test_level0.py`: 13 cases became 18.
-- Now (c5b41b1): ctest (dev) 507/507 in 66 s (the four determinism cases take 30-33 s each, in
+- Now (8f02db2): ctest (dev) 507/507 in 66 s (the four determinism cases take 30-33 s each, in
   parallel; 27-30 s before every mode was recorded every sample); pytest 561 passed, 2 skipped; 0
   warnings.
-- GCC 16 -Werror and the float preset build every new target clean and pass (again at c5b41b1).
-  Debug ASan+UBSan passes with no report (again at c5b41b1).
+- GCC 16 -Werror and the float preset build every new target clean and pass (again at 8f02db2).
+  Debug ASan+UBSan passes with no report (again at 8f02db2).
 
 **Benchmarks:** nothing in the step changed. The one move that touched benchmark code, the bench
-builders' (356d877), was measured before and after, interleaved, 10 repetitions: minima x0.998-1.006,
+builders' (b7ac78e), was measured before and after, interleaved, 10 repetitions: minima x0.998-1.006,
 medians x0.992-1.012, the typical scene 32.67 → 32.68 us, every counter identical. That A/B left out
 the families whose builder the move changed too: `bench_core`'s `PianoScale::physics` now returns
 `t21::scale_physics`, which builds `BM_PianoScaleCluster` (/230/48, /230/96),
 `BM_PianoScaleClusterPerBank`, `BM_PianoScaleTwoAxisProxy` (/48, /96), `BM_PianoScaleTwoAxis`
 (/1500, /2300, /96/1500) and `BM_PianoScaleTwoAxisHighBand`. The independent check measured them
-with the dampers' and `BM_PianoScaleTwoAxisWired`, 18 benchmarks, 2de9fec against 2e5ba6a (Release,
+with the dampers' and `BM_PianoScaleTwoAxisWired`, 18 benchmarks, 0e231d0 against dd6c1dd (Release,
 3 interleaved rounds of 5 repetitions of 0.3 s; `check/bench/ab_summary.txt`):
 - every structural counter identical (modes, board_modes, engaged, runs, strings, rows;
   `refactor_share` is a timing ratio, 0.333 in both);
 - minima x0.995-1.010, medians x0.998-1.024; for example `BM_PianoScaleCluster/230/48` 21.81 → 21.98
   us and `BM_DamperTypical/0` 32.48 → 32.59 us.
 
-c5b41b1 changes tests only.
+8f02db2 changes tests only.
 
 **Open questions and what to watch:**
 - *The CI asan job's time grows.* Under Debug ASan+UBSan, locally:
   - `scene_digest_self_test`: 7.5 min;
   - `test_t21_scenes`: 3.1 min of CPU;
   - `test_t21_reference`: 6.6 min single-threaded, at the TSan cuts with one seed (a sanitizer's
-    default); 5.3 min before c5b41b1, which records every mode every sample and adds 21 runs.
+    default); 5.3 min before 8f02db2, which records every mode every sample and adds 21 runs.
   
   If the job's wall time matters, the digest's determinism pass could skip under sanitizers.
 - *The FDN's lines are not recorded.* `FdnTail` is not among the five befriended classes, so the
@@ -6895,7 +6903,7 @@ c5b41b1 changes tests only.
   - Some TSan cuts are longer than 3.4's table, so that each restrikes after its last catch:
     the damped keys 672 samples, `proxy_8*` and `proxy_88_chord` 512, `shared_keys` 864,
     `wired_key` 512 with the restrike at 400.
-- *Every mode every sample* (c5b41b1, the check's finding, above): this departs from the plan's
+- *Every mode every sample* (8f02db2, the check's finding, above): this departs from the plan's
   design, which compared the final per-mode states through hashes and localized a difference by a
   run with full records. `top_chord_ff_*`'s catches (KeyChord's private hammers) show in Leg A's
   records too.
@@ -6926,7 +6934,7 @@ largest; the case for it is in).
 a sine to its level); `board_standin.py` refuses a bridge with fewer than two keys, as the C++ `validate()` does, where it raised an IndexError or
 gave NaN; `build_board` takes the high band's resistance from `high_band_resistance()`, which nothing called.
 
-**Evidence**: ctest 980 of 980, pytest 911 passed and 5 skipped (507baa3, `main` at f335858 merged in). No code of the core changes, so no benchmark.
+**Evidence**: ctest 980 of 980, pytest 911 passed and 5 skipped (cea6078, `main` at 423079e merged in). No code of the core changes, so no benchmark.
 
 **Open**: `Modes.freq_hz` of `board_standin.py` is the undamped frequency where the engine takes it for the damped one (0.087 cent). Mending it
 changes the reference's numbers, so it waits for the full board.
@@ -7019,7 +7027,7 @@ clean; ctest 945 of 945, pytest 749 passed, 5 skipped. The five tests also ran a
 **Left without the standard's header**: `assemblies/`, `core/src/`'s files of the board stand-in, the case bank, the dampers, the tables and the
 synthetic board, `tools/bdsmtools/render/` (the piano's session has them in hand), `version.hpp` and `.cpp`.
 
-### Documentation pass 1: the core files P3.3 builds on, to `docs/CODE-DOCS.md` — merged as eaa8e8e (PR #14)
+### Documentation pass 1: the core files P3.3 builds on, to `docs/CODE-DOCS.md` — merged as 24668c0 (PR #14)
 
 Your request of 2026-12-19: "i expect code docs like in mind palace, so that i can read through and
 clearly understand what happens in the code". The standard and its sample (`modal_bank.hpp`) merged
@@ -7070,46 +7078,46 @@ in the commit messages).
   `fdn_drive.hpp` keep three stale phrases; ADR-0003 2.6 still says `fp.hpp` describes the
   single-precision FPU.
 
-### P3.2: the executor and the job protocol, on synthetic jobs (ADR-0003 5.1-5.4, 5.7, 5.8; P3's plan) — merged into `main` as 90fec46 (PR #10)
+### P3.2: the executor and the job protocol, on synthetic jobs (ADR-0003 5.1-5.4, 5.7, 5.8; P3's plan) — merged into `main` as 775d617 (PR #10)
 
 On `m3/p3` after P3.1, built by five builders in turn (the plan, `artifacts/m3/p3/P3-plan.md`, its
 P3.2; question 29 and follow-ups A-C decided it). The API tier: validation written with the code, a
 fuzz test, and one check, with TSan and the mutants, whose findings are fixed in one batch; no
 adversarial loop, since no physics runs on the protocol yet (P3.3-P3.5's rounds exercise it under
 physics). The commits:
-- b5df28c: ADR-0003 5.2's protocol note (question 1, follow-up A, question 2's placement of
+- d140014: ADR-0003 5.2's protocol note (question 1, follow-up A, question 2's placement of
   `ParkWait`), docs only;
-- 8478d7b: `read_fp_control()` and `write_fp_control()` lifted out of `DenormalGuard`;
-- 5c83335: the arena's 128-byte path and `kSharingGranule`;
-- 486b79b: the executor interface, `JobSlots`, the claim tickets and the wait policies;
-- 5ceede4: the job plan (drivers, phases, sub-block and trailing units, the three scopes);
-- 55f1638: two hangs in the job plan, fixed (found by the test pool);
-- 7117a62: `ParkWait`, in `pools/`;
-- 9bfb30c: the test pool, the hooked spin policy and the synthetic job's threaded checks;
-- 25a2b28: the real-time checks (the probe and RealtimeSanitizer);
-- 7eafc38: the protocol mutants as checked patches, M6a in the tsan label as an expected failure;
-- 9fb2b76: the M7's job smoke and its symbol check;
-- 86f601c: CI and `scripts/ci_local.sh`;
-- 15f25cb: this entry.
+- 07574e5: `read_fp_control()` and `write_fp_control()` lifted out of `DenormalGuard`;
+- 3bac2fb: the arena's 128-byte path and `kSharingGranule`;
+- 479d9e8: the executor interface, `JobSlots`, the claim tickets and the wait policies;
+- 5413131: the job plan (drivers, phases, sub-block and trailing units, the three scopes);
+- c583eca: two hangs in the job plan, fixed (found by the test pool);
+- 573f7ff: `ParkWait`, in `pools/`;
+- 59a226b: the test pool, the hooked spin policy and the synthetic job's threaded checks;
+- 561ba18: the real-time checks (the probe and RealtimeSanitizer);
+- 61c5f88: the protocol mutants as checked patches, M6a in the tsan label as an expected failure;
+- a801c3a: the M7's job smoke and its symbol check;
+- 55f8ba3: CI and `scripts/ci_local.sh`;
+- ebfd322: this entry.
 
-Then its one check, an independent agent at 15f25cb, and its findings fixed in one batch (below,
+Then its one check, an independent agent at ebfd322, and its findings fixed in one batch (below,
 "The check's findings"):
-- d7fd2fe: a `TIMEOUT` for every protocol test; the watchdog around test_protocol's spinning cases;
-- 3ab8b42: `JobPlan::run` refuses a call from inside one of its jobs before it writes anything (R12);
+- 76f675c: a `TIMEOUT` for every protocol test; the watchdog around test_protocol's spinning cases;
+- 244207a: `JobPlan::run` refuses a call from inside one of its jobs before it writes anything (R12);
   `JobPlanTestAccess`;
-- 8d17abf: the completion counts across their 2^32 wrap;
-- 8fa732d: a used plan bound to a fresh executor;
-- 61174c3: test_rt's heap-arena check on a heap with frees in between;
-- 19d5ef8: `ci_local.sh embedded` finds the Arm GNU Toolchain in `~/opt`;
-- b8e3b6f: ADR-0003's protocol note, two wordings (docs only).
+- 77273e6: the completion counts across their 2^32 wrap;
+- eeab8a3: a used plan bound to a fresh executor;
+- ca5234a: test_rt's heap-arena check on a heap with frees in between;
+- 2c53070: `ci_local.sh embedded` finds the Arm GNU Toolchain in `~/opt`;
+- 0d96a90: ADR-0003's protocol note, two wordings (docs only).
 
 Each commit's message has its details and numbers. Evidence is in `artifacts/m3/p3/p3-2/`
 (gitignored): each builder's `notes-agent<n>.md`, `logs/`, Leg B's runs (`legb-fp/`, `legb-arena/`,
 `legb-fix/`), the arena's A/B (`ab-arena/`) and `mutants.md`; the check's `check/` and
 `notes-check.md`; the fixes' `fix/` (Leg B's `legb-r12/`, the planted defects' specs and builds) and
-`notes-fix.md`. Four commits change existing lines of core code: 8478d7b, an extraction; 5c83335,
-which moves memory; 55f1638 and 3ab8b42, job code no core source calls. Each ran Leg B against its
-parent: 0 digests differ (55f1638's one status difference, a flake of a coverage check, is in the
+`notes-fix.md`. Four commits change existing lines of core code: 07574e5, an extraction; 3bac2fb,
+which moves memory; c583eca and 244207a, job code no core source calls. Each ran Leg B against its
+parent: 0 digests differ (c583eca's one status difference, a flake of a coverage check, is in the
 table below). Today's `step()` and everything it calls are unchanged.
 
 **What:**
@@ -7133,7 +7141,7 @@ table below). Today's `step()` and everything it calls are unchanged.
   (phase instance, sample, sub-block); release, captured and per-(cluster, participant) count words;
   trailing units; the end-of-job rule; R9's `fp_control` on workers. Each rule R1-R12 is named where
   the code keeps it; `run` refuses a call from inside one of the plan's own jobs (R12) before it
-  writes anything (3ab8b42). `JobPlanTestAccess`, declared and befriended for tests only (as
+  writes anything (244207a). `JobPlanTestAccess`, declared and befriended for tests only (as
   `ClusterTestAccess` is), seeds and reads the counts and prints the protocol's words.
 - *`ParkWait`* (`pools/include/bdsm/pools/park_wait.hpp`, the header-only target `bdsm::pools`): spins,
   then parks on the progress word under the sleeper count, both relaxed, the lost wake ruled out by
@@ -7142,7 +7150,7 @@ table below). Today's `step()` and everything it calls are unchanged.
   word between blocks, woken by `begin_block` (nonblocking, the pool's one escape, with the fence
   pairing), one probe region per block; `quiesce`; the seeded controls (skip, late, serialized,
   caller first, delays, stops, shuffles, the straggler); per-participant counts and records;
-  `HookedSpinWait` and `HookedParkWait`. The watchdog (`tests/cpp/watchdog.hpp`, d7fd2fe) guards the
+  `HookedSpinWait` and `HookedParkWait`. The watchdog (`tests/cpp/watchdog.hpp`, 76f675c) guards the
   pool's checks and every spinning case of test_protocol.
 - *Departures from the plan's interface*, for code review: `begin_block` and `run` return `Status`
   (the sketch has `void`); `max_participants` is nonblocking (`run` calls it); the policies gain
@@ -7159,10 +7167,10 @@ returns):
 
 | Check | Result |
 | --- | --- |
-| Leg B, 8478d7b against b5df28c (the `fp_control` lift, 20 min) | tests: 505 in common, 0 differ in double and in float, 0 in NaN bits or zero signs alone, the base against itself 0; 2,045,620,445 (double) and 2,036,707,815 (float) kernel passes. Scenes (quick): 108 runs per tree, 14,675,589,760 values, 0 differ both ways. Renders: 17, 0 differ. `DenormalGuard`'s machine code is identical at -O2 and -O3 (Apple clang 21 arm64 and x86_64, LLVM 23, GCC 16) |
-| Leg B, 5c83335 against 8478d7b (the arena's 128-byte path) | tests: 507 in common, 0 differ in double and float; scenes 108 runs, 14,675,589,760 values, 0 differ; renders 17, 0 differ |
-| Leg B, 3ab8b42 against d7fd2fe (R12's refusal in `JobPlan::run`, 20 min) | tests: 550 in common, 0 differ in double and in float, 0 in NaN bits or zero signs alone, the base against itself 0; 2,045,620,445 (double) and 2,036,707,815 (float) kernel passes in each tree; the 3 added tests pass. Scenes (quick): 108 runs, 0 differ both ways. Renders: 17, 0 differ |
-| Leg B, 55f1638 against 5ceede4 (the two hangs) | tests: 529 in common in double, 0 differ; in float 0 digests differ, one status: R9's coverage check under Leg B's parallel load (`digests.py` ignores `RUN_SERIAL`), a flake reproduced on the base (8 of 40 runs under 8 copies) and on the work build (12 of 40), made robust in 9bfb30c; the work tree's float tests re-run: 0 differ. Scenes 108, renders 17: 0 differ |
+| Leg B, 07574e5 against d140014 (the `fp_control` lift, 20 min) | tests: 505 in common, 0 differ in double and in float, 0 in NaN bits or zero signs alone, the base against itself 0; 2,045,620,445 (double) and 2,036,707,815 (float) kernel passes. Scenes (quick): 108 runs per tree, 14,675,589,760 values, 0 differ both ways. Renders: 17, 0 differ. `DenormalGuard`'s machine code is identical at -O2 and -O3 (Apple clang 21 arm64 and x86_64, LLVM 23, GCC 16) |
+| Leg B, 3bac2fb against 07574e5 (the arena's 128-byte path) | tests: 507 in common, 0 differ in double and float; scenes 108 runs, 14,675,589,760 values, 0 differ; renders 17, 0 differ |
+| Leg B, 244207a against 76f675c (R12's refusal in `JobPlan::run`, 20 min) | tests: 550 in common, 0 differ in double and in float, 0 in NaN bits or zero signs alone, the base against itself 0; 2,045,620,445 (double) and 2,036,707,815 (float) kernel passes in each tree; the 3 added tests pass. Scenes (quick): 108 runs, 0 differ both ways. Renders: 17, 0 differ |
+| Leg B, c583eca against 5413131 (the two hangs) | tests: 529 in common in double, 0 differ; in float 0 digests differ, one status: R9's coverage check under Leg B's parallel load (`digests.py` ignores `RUN_SERIAL`), a flake reproduced on the base (8 of 40 runs under 8 copies) and on the work build (12 of 40), made robust in 59a226b; the work tree's float tests re-run: 0 differ. Scenes 108, renders 17: 0 differ |
 | The synthetic job, `SpinWait` in the test pool (dev) | the twin's bits at P = 1-8, 400 jobs per P, every worker claiming units: workers ran 13-53% of units at P = 2-8 |
 | The same under TSan, P = 1-8 (`ci_local.sh tsan`) | 0 reports; workers ran 24-36% of units at P = 2-8 |
 | `ParkWait` in the test pool | the twin's bits at every P (plain), at P = 2 and 4 under TSan, 0 reports; with delays, about 93,000-96,000 parks inside jobs. No lost wake above the cores (P = 13 and 26, the seeded controls): 40,462 parks, 43 straggler holds |
@@ -7175,7 +7183,7 @@ returns):
 | A used plan bound to a fresh executor (generations from 1 again) | the twin's bits through `SerialExecutor` (20 jobs, then 20) and from one `SpinHarness` of 4 to another (40, then 40); a bind without the words' zeroing (D16) hangs at the fresh executor's first job, the watchdog's report |
 | `JobSlots` | the positive control: 1,000 reads held between their field loads over two publishes, each torn, each rejected (the build without the re-check accepts all 1,000); 400,000 publishes at full rate against 3 readers (40,000 under TSan), no torn tuple accepted, 0 TSan reports |
 
-**The real-time checks** (25a2b28; `test_pool.cpp`, every build):
+**The real-time checks** (561ba18; `test_pool.cpp`, every build):
 - *The probe* from block one, at P = 2 and min(4, the cores) (2 and 4 here, 2 and 3 on macos-arm64's
   3 vCPUs): a first instance and a fresh one, each a new probe, pool and job built off the
   participants' threads, 48 blocks of 3 jobs with every block at P. `SpinWait` in jobs, parking
@@ -7204,7 +7212,7 @@ returns):
   P = 4. `rtsan_pool_canary` (in rtsan builds) passes only if a worker's allocation inside a job
   function is reported: it is.
 
-**The protocol mutants** (7eafc38; each a checked patch, `scripts/mutants/`; the table in
+**The protocol mutants** (61c5f88; each a checked patch, `scripts/mutants/`; the table in
 `artifacts/m3/p3/p3-2/mutants.md`, from `scripts/mutants/run.sh`). Every mutant is caught, in each
 build it runs in, under `SpinWait`, the hooked spin policy or `SerialSync`, never `ParkWait`:
 
@@ -7223,14 +7231,14 @@ build it runs in, under `SpinWait`, the hooked spin policy or `SerialSync`, neve
 The real headers' checks pass in both builds (the controls). M6a runs in the tsan label as an
 expected failure (`mutant_M6a_straggler`, WILL_FAIL, its watchdog at 5 s): it fails on every run.
 
-**The M7** (9fb2b76): `tests/embedded/firmware_job.cpp` runs a synthetic job (two per-sample
+**The M7** (a801c3a): `tests/embedded/firmware_job.cpp` runs a synthetic job (two per-sample
 clusters, one driven by a claimed driver, a trailing unit, a plain unit, the three scopes and a
 data-dependent pass count) through `SerialExecutor` with `SerialSync` on a static arena.
 `check_symbols.cmake` runs after each firmware link (the toolchain's nm): no pthread, `std::thread`,
 atomic-wait or 64-bit atomic library symbol. The Arm GNU Toolchain 14.3.Rel1 (GCC 14.3.1) is on this
-Mac, unpacked in `~/opt` but not on the path, which the builders missed (9fb2b76's and 86f601c's
+Mac, unpacked in `~/opt` but not on the path, which the builders missed (a801c3a's and 55f8ba3's
 messages say there is none). The check built the M7 with it, and `ci_local.sh embedded` now finds it
-(19d5ef8): the three ELFs link and each passes the nm check, `bdsm_firmware_job.elf` 67 symbols (text
+(2c53070): the three ELFs link and each passes the nm check, `bdsm_firmware_job.elf` 67 symbols (text
 8,484, data 2,516, bss 16,644), `bdsm_firmware_control.elf` 75, `bdsm_firmware_smoke.elf` 255. A scratch
 file with a `std::atomic<uint64_t>` fails the M7 link (undefined `__atomic_compare_exchange_8`,
 `__atomic_load_8`, `__atomic_store_8`), and the nm check names all three in its object (the check's
@@ -7242,7 +7250,7 @@ control). CI's embedded-m7 job, Ubuntu's GCC 13.2, is still to come. On the host
 - its LLVM IR (`-DBDSM_EMBEDDED=1 -O2`): 0 64-bit atomic operations, 3 32-bit (the preference maps),
   no fence.
 
-**Tests** at 86f601c:
+**Tests** at 55f8ba3:
 - ctest (dev) 552/552 in 76 s, 0 warnings (507 in 64 s at P3.2's start); pytest 582 passed, 2
   skipped (561 before: `test_mutants.py`, 21 cases, checks every mutant's patch against the tree).
 - New: `test_rt` 6 cases (`[fp]` 2, `[arena]` 4); `test_executor` 7; `test_protocol` 12 (the
@@ -7259,7 +7267,7 @@ control). CI's embedded-m7 job, Ubuntu's GCC 13.2, is still to come. On the host
 - clang-format (the pinned wheel) and ruff clean; clang-tidy found nothing new in the new core
   headers (builders 3 and 4).
 
-**Tests** after the check's fixes, at 19d5ef8 (b8e3b6f and this entry change docs only):
+**Tests** after the check's fixes, at 2c53070 (0d96a90 and this entry change docs only):
 - ctest (dev) 560/560 in 77 s, 0 warnings (8 tests more: test_protocol 18 cases, test_pool 11); pytest
   582 passed, 2 skipped. Every test of the protocol's executables (test_executor, test_protocol,
   test_park_wait, test_pool, test_mutants, the mutant M6a) and of the M7's host smoke has a
@@ -7279,7 +7287,7 @@ control). CI's embedded-m7 job, Ubuntu's GCC 13.2, is still to come. On the host
   M14 and M22b by the watchdog; M9 by Leg A and TSan, 7 reports; M22a by Leg A and the watchdog); the
   controls pass in dev and tsan.
 
-**Benchmarks:** the arena's 128-byte path (5c83335) moves every cluster's memory, so it was measured
+**Benchmarks:** the arena's 128-byte path (3bac2fb) moves every cluster's memory, so it was measured
 before and after (report-only, the machine not quiet): 8 interleaved rounds, 23 benchmarks × 3
 repetitions × 0.5 s, load 3.15-5.47. Minima x0.994-1.007 (geomean 1.000), medians x0.989-1.008
 (geomean 0.999); for example `BM_DamperTypical/0` 32.556 → 32.520 us (minimum), `TopChordFF/10/1`
@@ -7290,34 +7298,34 @@ blocks asked at 64 bytes (256 B to 4 MB) on 128 as well; on a heap with frees in
 about half the blocks of 64, 320 and 448 B at 64 mod 128 (the check: 100, 99 and 100 of 200), every
 other size on 128. The benchmarks' arenas are large, so on this Mac the A/B is a null result. The
 whole suite once per binary against `bench/baseline.json`: 215 compared, median +0.9% for both, none
-above +15%. No other commit changes the step's code (3ab8b42 changes job code, which no core source,
+above +15%. No other commit changes the step's code (244207a changes job code, which no core source,
 benchmark or binding calls).
 
-**The check's findings** (one independent check at 15f25cb, the API tier's: the CI-equivalent jobs,
+**The check's findings** (one independent check at ebfd322, the API tier's: the CI-equivalent jobs,
 TSan at P = 1-8, the mutant table, 16 planted defects, Leg B and the A/B re-run; `check/`,
 `notes-check.md`). Fixed in one batch, each code finding with a test that fails first (`fix/`):
 - *Code.* (1) A nested `JobPlan::run`, which the executor refused (R12), had already rewritten the
   running job: its length, its faults and, threaded, its sub-block baseline, so a fault was erased,
   units ran 1 sample of 8, and at P = 2 participant 0 hung. The plan now refuses the call before it
-  writes (3ab8b42). (2) No test took a count across 2^32, so a comparison without the modulo passed:
-  the wrap tests (8d17abf). (3) `bind`'s zeroing for a fresh executor was never exercised: the
-  fresh-executor tests (8fa732d). (4) test_protocol's hangs had no watchdog and, outside the tsan
-  label, no `TIMEOUT`: both now (d7fd2fe), and its planted D10 and D8 end in the watchdog's report
+  writes (244207a). (2) No test took a count across 2^32, so a comparison without the modulo passed:
+  the wrap tests (77273e6). (3) `bind`'s zeroing for a fresh executor was never exercised: the
+  fresh-executor tests (eeab8a3). (4) test_protocol's hangs had no watchdog and, outside the tsan
+  label, no `TIMEOUT`: both now (76f675c), and its planted D10 and D8 end in the watchdog's report
   (in 10 s with `BDSM_P3_WATCHDOG_S=10`; 60 s by default, 300 s under TSan).
 - *Write-up.* (1) This Mac has the Arm GNU Toolchain: the M7 compile and nm check run here (above).
   (2) The allocator claim was wider than measured: narrowed (Benchmarks), and test_rt's check
   tightened. (3) ADR-0003's protocol note: a "(below)" that pointed nowhere is dropped, and the park
   and its wake are named as the non-real-time policies' two escapes, in 2(a), 5.8 and 7.2
-  (b8e3b6f).
+  (0d96a90).
 - Everything else the check re-ran held: R1-R12 by reading, the CI-equivalent jobs, Leg B of
-  5c83335 (0 differ) and its A/B (a null result), the mutant table.
+  3bac2fb (0 differ) and its A/B (a null result), the mutant table.
 
 **Open questions and what to watch:**
 - *The interface's departures* (above, "What"), for code review, the names too.
-- *55f1638's fixes to job code* want review. Its second (a worker's sum of the protocol's words
+- *c583eca's fixes to job code* want review. Its second (a worker's sum of the protocol's words
   taken before `refresh_holds`) has no deterministic test: no switch point falls between the two
   statements. Its evidence is the debugger's state of the hang, the argument, and the Debug ASan
-  reruns (1 hang in 20 with the first fix only, 0 in 40 with both). Nobody has re-run 55f1638's Leg
+  reruns (1 hang in 20 with the first fix only, 0 in 40 with both). Nobody has re-run c583eca's Leg
   B end to end after its float status difference (above).
 - *Leg B runs tests in parallel* (`digests.py` ignores `RUN_SERIAL`), so a threaded check of the
   form "the workers did something" must run more jobs until it holds, as the test pool's checks and
@@ -7345,7 +7353,7 @@ TSan at P = 1-8, the mutant table, 16 planted defects, Leg B and the A/B re-run;
   3).
 - *The arena's heap alignment on this Mac* moves nothing the benchmarks allocate (large blocks), so
   its A/B is a null result here. Small blocks can land off 128 on a heap with frees in between
-  (above), and test_rt's check now makes and frees its arenas in turn (61174c3): a HeapArena asking
+  (above), and test_rt's check now makes and frees its arenas in turn (ca5234a): a HeapArena asking
   for 64 has 30 of its 1,280 arenas off 128 here (3 of 3 runs), caught; glibc's allocator is not run
   here.
 - *ADR-0003 7.4's "Elastic participation" row* still says a late worker "joins at the next sample
@@ -7354,7 +7362,7 @@ TSan at P = 1-8, the mutant table, 16 planted defects, Leg B and the A/B re-run;
   5.8 and 7.2 said RealtimeSanitizer runs "with a parking pool", read as parking between blocks, as
   here. All three aligned with decisions 1(f) and 2(a) on 2026-12-19, with your OK ("yes, correct
   and move on to the next phase of implementation"); 5.2's protocol note records it.
-- *R12 through the plan* (3ab8b42): the plan's flag is the caller's, a plain bool, as each executor's
+- *R12 through the plan* (244207a): the plan's flag is the caller's, a plain bool, as each executor's
   own R12 flag is; a call to `run()` from a worker's unit breaks R11 as well and is not detected.
   `bind` and `init` are not nonblocking, so job code cannot call them under `-Werror=function-effects`;
   nothing refuses them at run time.
@@ -7369,84 +7377,84 @@ TSan at P = 1-8, the mutant table, 16 planted defects, Leg B and the A/B re-run;
   (`test_pool` about 8 s of it, serially, and M6a's 5 s), and 560 in 77 s after the check's fixes.
 - Renders: none (P3.2 adds no sound).
 
-### P3.3: the cluster's S1 job on rows; hooks, inputs and audits; the assemblies through jobs (ADR-0003 4.2, 4.3, 4.8, 7.1; P3's plan) — merged as 224bb9d (PR #19)
+### P3.3: the cluster's S1 job on rows; hooks, inputs and audits; the assemblies through jobs (ADR-0003 4.2, 4.3, 4.8, 7.1; P3's plan) — merged as 41c9bad (PR #19)
 
-On `m3/p3-3`, cut from `main` at f53a70a, built by four builders in turn (the plan,
+On `m3/p3-3`, cut from `main` at 3ed4992, built by four builders in turn (the plan,
 `artifacts/m3/p3/P3-plan.md`, its P3.3; question 29 decided it, its question 3 how it is checked:
 today's `step()` stays the reference, and the job path is new code beside it). The tiers:
 adversarial for identity and the mutants (at most three rounds), API for binding, the input log, the
 hooks and the plans. The commits:
-- the plan, its memory and binding (builder 1): 8cb1ff7 (`JobPlan`'s shape, `unbind`, `reset`;
-  `SubArena`), 9256e23 (the plan and the job's memory carved at `init()`, built at `prepare()`;
-  `bind_executor`), 1744b1c (the assemblies' participant bound; their `init()` and destructors
-  quiesce), 68eaba4 (the binding fuzz, with threads and stragglers; two fixes the sanitizers found);
-- the job path (builder 2): 0ddd3b2 (`boundary_audit` extracted, for the job's F5), bf18c6a
-  (schedule S1: row units, the driver's serial stages, staged inputs, hooks), 42c6f64 (its benchmark
+- the plan, its memory and binding (builder 1): fb5c595 (`JobPlan`'s shape, `unbind`, `reset`;
+  `SubArena`), 4c3ebbd (the plan and the job's memory carved at `init()`, built at `prepare()`;
+  `bind_executor`), 57be4b2 (the assemblies' participant bound; their `init()` and destructors
+  quiesce), 5f92c1d (the binding fuzz, with threads and stragglers; two fixes the sanitizers found);
+- the job path (builder 2): f8264a4 (`boundary_audit` extracted, for the job's F5), 6a828f2
+  (schedule S1: row units, the driver's serial stages, staged inputs, hooks), 4abb533 (its benchmark
   at P = 1);
-- the assemblies through jobs (builder 3): 3626c20, da97baa and 178a588 (`KeyChord`'s, `StringKey`'s
+- the assemblies through jobs (builder 3): c0388a5, b29b590 and 0f00a98 (`KeyChord`'s, `StringKey`'s
   and `BridgeKey`'s per-sample work as functions, `process()` handing an observer its doubles),
-  06640ca (`process()` through the cluster's jobs, the per-sample work in hooks), 748fca7 (the M7's
-  smoke through the job path), 7d7e9e3 (the assemblies' benchmark at P = 1), 9f1750b (a host update
+  b94b6df (`process()` through the cluster's jobs, the per-sample work in hooks), 835d99c (the M7's
+  smoke through the job path), b095988 (the assemblies' benchmark at P = 1), 5adb943 (a host update
   failing inside a job);
-- the check (builder 4): 42de8c8 (T21's scenes get the job path's seams), 8551054 (T21's Leg A),
-  bad374a (the probe, RealtimeSanitizer, the elastic controls and the misuse list on T21's scenes),
-  0cd9e7f (P3.3's twelve mutants), 9294cfc (T21's threaded cases sized for ASan's Debug build, after
-  `ci_local.sh asan` failed their coverage check), dd4b4e2 (CI), and this entry;
-- round 1's fixes (one batch, below): e0f1ccc (the unprepared case shows the audit's zeroing),
-  9c45f9b (Leg B: timing-dependent tests by exit status, expected failures as failed or passed),
-  a977e4e (Leg B's scene digest hashes the assemblies' observed doubles), 92a2c32 (T21's two
-  real-time cases timing-dependent too) and 73deb97 (this entry's update);
-- round 2's fixes (one batch, below): a5a3372 (`PlanScene`'s spring-damper on a row of strings),
-  43f64d8 (the chord lockstep with a host Newton failure while the groups run), 73d0735 (the
-  assemblies' early unbind and a failed `init()` checked), c65e865 (the straggler case bounded by
-  time), 30b6a1e (`digests.py ctest` runs the `RUN_SERIAL` tests alone) and 3e4f6cb (this entry's
+- the check (builder 4): 356b386 (T21's scenes get the job path's seams), 7f4b4f9 (T21's Leg A),
+  34b9c85 (the probe, RealtimeSanitizer, the elastic controls and the misuse list on T21's scenes),
+  8573af7 (P3.3's twelve mutants), a11671d (T21's threaded cases sized for ASan's Debug build, after
+  `ci_local.sh asan` failed their coverage check), db14682 (CI), and this entry;
+- round 1's fixes (one batch, below): 5cde15c (the unprepared case shows the audit's zeroing),
+  01983a2 (Leg B: timing-dependent tests by exit status, expected failures as failed or passed),
+  b7d6667 (Leg B's scene digest hashes the assemblies' observed doubles), 5b2ab92 (T21's two
+  real-time cases timing-dependent too) and 17e7364 (this entry's update);
+- round 2's fixes (one batch, below): 73b594d (`PlanScene`'s spring-damper on a row of strings),
+  27488a8 (the chord lockstep with a host Newton failure while the groups run), ee3fe71 (the
+  assemblies' early unbind and a failed `init()` checked), 942defc (the straggler case bounded by
+  time), b5d935c (`digests.py ctest` runs the `RUN_SERIAL` tests alone) and b3c8ceb (this entry's
   update);
-- round 3's fixes (one batch, below): 189c153 (`PlanScene`'s three plate junctions on three
-  solver ports of one bank port), 4352108 (the assemblies' job lockstep hands each call new
-  buffers, telemetry and an observer), 3ee0142 (the hooks case notes the sleep tick's count),
-  2ca58f4 (the assemblies' quiesce case claims what its count shows) and this entry's update.
+- round 3's fixes (one batch, below): 4bfadfa (`PlanScene`'s three plate junctions on three
+  solver ports of one bank port), cdbf6cc (the assemblies' job lockstep hands each call new
+  buffers, telemetry and an observer), 970de2f (the hooks case notes the sleep tick's count),
+  01437e8 (the assemblies' quiesce case claims what its count shows) and this entry's update.
 
 Each commit's message has its details and numbers. Evidence is in `artifacts/m3/p3/p3-3/`
 (gitignored): each builder's `notes-builder<n>.md`; builder 1's `logs/`, Leg B's `legb-c1` to
 `legb-c5` and the carving's A/B `ab-carve/`; builder 2's `b2/` and builder 3's `b3/` (per commit a
 shared clone, its `summary.log`, Leg B and the sanitizers, the A/B sessions); builder 4's `b4/`
 (logs, the scene library's identity `scene-id/`, the mutants' Leg B `legb-M18/` and `legb-M19/`) and
-`mutants.md`. Ten commits change existing lines of core code (8cb1ff7, 9256e23, 1744b1c, 68eaba4,
-0ddd3b2, bf18c6a, 3626c20, da97baa, 178a588, 06640ca); each ran Leg B against its parent (below).
+`mutants.md`. Ten commits change existing lines of core code (fb5c595, 4c3ebbd, 57be4b2, 5f92c1d,
+f8264a4, 6a828f2, c0388a5, b29b590, 0f00a98, b94b6df); each ran Leg B against its parent (below).
 The serial path (`Cluster::step()` and the assemblies' serial `process()`) and everything it calls
-are unchanged but for the plan's two extractions, `boundary_audit` (0ddd3b2) and the assemblies'
-per-sample functions (3626c20, da97baa, 178a588), each its own commit with 0 scene and render
+are unchanged but for the plan's two extractions, `boundary_audit` (f8264a4) and the assemblies'
+per-sample functions (c0388a5, b29b590, 0f00a98), each its own commit with 0 scene and render
 differences in Leg B. For `boundary_audit` that is the proof: the scene digest hashes the audits on
 its audited samples, and M18 changes 106 of 108 runs. For the assemblies' outputs in double it was
-not (round 1): Leg B's scene digest saw them only through their float casts until a977e4e, and the
+not (round 1): Leg B's scene digest saw them only through their float casts until b7d6667, and the
 base of each of the three commits had no observer to show them. Round 2 showed them: it gave
-f53a70a's three `process()` functions a read-only observer (`check-r2/scripts/instr-f53a70a.patch`),
+3ed4992's three `process()` functions a read-only observer (`check-r2/scripts/instr-3ed4992.patch`),
 each double the base's own expression on the base's own locals (`spec_.output_gain * v`,
 `spec_.output_gain * vb`, `spec_.mic_gain_per_pa * (p[i] + y[i])` or the proxy, p, y, the
 volume velocity), and Leg B's scene digest of that base against the head: 108 runs, 0 differ, 48
-observed digests compared, 0 differ. So 3626c20, da97baa, 178a588 and 06640ca keep the base's
+observed digests compared, 0 differ. So c0388a5, b29b590, 0f00a98 and b94b6df keep the base's
 output doubles on all 12 assembly scenes, both precisions and FP modes. `KeyChord`'s per-sample
 balance error Leg B sees only through its running maximum (`max_balance_error()`).
 
 **What:**
-- *The plan and its memory* (`core/include/bdsm/junctions/job_plan.hpp`, new; 9256e23). `Capacity`
+- *The plan and its memory* (`core/include/bdsm/junctions/job_plan.hpp`, new; 4c3ebbd). `Capacity`
   gains the job path's fields: `max_participants` (the participant bound, 0-64, 1 by default; 0
   carves nothing), `input_log` (-1: (banks + strings + groups x `SubstepGroup::kMaxBanks`) x 32
   entries), `mode_ranges` and `port_ranges` (room for P3.4's and P3.5's ranges, 0 by default) and
   `participant_scratch` (16 doubles). `ClusterPlan` is carved at `init()` after every other array
   (`required_bytes` counts it exactly) and rebuilt at every `prepare()`: a unit per host row holding
   its strings as pieces in string order (run sub-ranges, per-bank strings, sub-stepped strings), a
-  unit per piece of the strings on no row, a unit per host bank in the free phase (bf18c6a), cost
+  unit per piece of the strings on no row, a unit per host bank in the free phase (6a828f2), cost
   estimates per phase, and LPT's preferred owners per (phase, cap), replaceable at a tick
   (`set_job_preference`). `rt::JobPlan` is built in the carved block (`SubArena`, `JobPlan::Shape`,
-  8cb1ff7).
+  fb5c595).
 - *Binding* (`junctions/cluster_job.hpp`, new). `bind_executor<Wait, Hooks>(executor, hooks)`
   refuses an executor above the bound, a group's fast cluster, and a topology that uses one part
   twice (a bank twice, a string twice, a string's bank as a plain bank: by pointer; the unbound
   serial step still accepts them); `unbind_executor`, `quiesce`. Who quiesces: a bound cluster's
   `prepare()`, `init()` (which also forgets the binding, reading nothing of its old arena) and
   destructor; the assemblies' `init()` (which unbinds) and destructors.
-- *The job* (`run_job<Audit>(n, P)`, bf18c6a): ADR-0003 4.3's schedule S1, per sample:
+- *The job* (`run_job<Audit>(n, P)`, 6a828f2): ADR-0003 4.3's schedule S1, per sample:
 
   ```
   stage  serial part (participant 0)                          then the row phase (units)
@@ -7469,26 +7477,26 @@ balance error Leg B sees only through its running maximum (`max_balance_error()`
   sample, as builder 1 sized them. A cluster with no unit runs every stage in stage 0; an unprepared
   one (a failed host update at a tick inside a job) does what `step()` does there, the hooks around
   each sample.
-- *Staged inputs* (bf18c6a): `stage_bank_effort`, `stage_string_effort` and, through the host, a
+- *Staged inputs* (6a828f2): `stage_bank_effort`, `stage_string_effort` and, through the host, a
   group's fast cluster's; samples 0-31 of the next job, non-decreasing, replayed by a cursor in X0
   through the per-step calls; `run_job` refuses an input beyond its samples, and empties the log
   once run; a call from a hook into `run_job` or the staging is refused before it writes.
 - *Hooks*: `at_sample_begin<Audit>(k)`, `after_tail<Audit>(k)` and `at_sample_end<Audit>(k)`, all
   nonblocking, on participant 0.
-- *The assemblies through jobs* (3626c20 to 06640ca). The per-sample work of `KeyChord`, `StringKey`
+- *The assemblies through jobs* (c0388a5 to b94b6df). The per-sample work of `KeyChord`, `StringKey`
   and `BridgeKey` became functions (`sample_energy`, the catch, `end_sample`: the outputs in double,
   the balance, the telemetry), which the serial `process()` and the job's hooks both call;
   `process<Audit>(..., Observer*)` hands an observer each sample's outputs in double before their
   cast (`BridgeKey`: 7 doubles, both channels, each mic's radiation and FDN part, the volume
-  velocity), which T21's records now compare, and Leg B's scene digest from a977e4e on (round 1). Bound (`bind_executor<Wait>`, `set_job_participants`,
+  velocity), which T21's records now compare, and Leg B's scene digest from b7d6667 on (round 1). Bound (`bind_executor<Wait>`, `set_job_participants`,
   `last_job_status`), `process()` splits its samples at the ticks into jobs
   (`assembly_process.hpp`'s `run_jobs`); a refused job makes it step the rest serially, with the
   same bits and the status kept.
-- *The M7* (748fca7): `firmware_smoke.cpp`'s key runs through the job path on a `SerialExecutor`
+- *The M7* (835d99c): `firmware_smoke.cpp`'s key runs through the job path on a `SerialExecutor`
   with `SerialSync` (2,000 jobs per run).
-- *The check* (42de8c8 to 0cd9e7f): T21's candidates (`tests/cpp/t21/candidates.hpp`) step every
+- *The check* (356b386 to 8573af7): T21's candidates (`tests/cpp/t21/candidates.hpp`) step every
   scene of the library through the job path for run_lockstep against the serial step; the scenes'
-  seams (42de8c8); the Leg A cases (`t21/test_t21.cpp`), the real-time, elastic and misuse cases
+  seams (356b386); the Leg A cases (`t21/test_t21.cpp`), the real-time, elastic and misuse cases
   (`t21/test_t21_rt.cpp`), the mutants' checks (`t21/test_t21_mutants.cpp`) and twelve patches.
 - *Departures from the plan's interface*, for code review: the input log's default reads "rows x
   kControlPeriod" as the effort rows its entries name (every bank, string and group's rigid body:
@@ -7504,9 +7512,9 @@ commit that changes a core line with its parent, through the public API from bef
 runs job code). Leg A sees a change to job-only code at every P on the paths T21's scenes take, but
 for what each `process()` call hands a bound assembly: T21's assembly candidates hand every call
 the same call buffers and the same observer, so hooks that kept a former call's pass Leg A (round
-3's F18a and F18c); test_assembly_process.cpp's job lockstep shows that since 4352108, its calls
+3's F18a and F18c); test_assembly_process.cpp's job lockstep shows that since cdbf6cc, its calls
 each writing somewhere new with an observer of their own or none. Leg B sees a change in code both
-paths call (the plan's question 3), the assemblies' outputs in double only from a977e4e on (above).
+paths call (the plan's question 3), the assemblies' outputs in double only from b7d6667 on (above).
 Six of the job path's configurations no scene of T21's library takes (rounds 1 to 3): staged inputs
 on a sub-stepped key's rows or its fast cluster (typical_efforts and proxy_8_efforts have no
 groups); a solver port on a host bank, and one on a row that carries strings, whose reactions chain
@@ -7515,30 +7523,30 @@ in port order (every scene and assembly registers one solver port per bank port)
 Newton failure in a sample whose sub-stepped groups solve the host again (where the job's copy of
 `step()`'s failure count is read); and an unprepared sample. A change there shows in the smoke
 tests, not in Leg A's matrix: test_cluster_job.cpp (the `KeyChord`'s fast inputs, and the chord
-built failing since 43f64d8; `PlanScene`'s junction ports on host rows, one on the row of strings
-0, 1 and 3 since a5a3372, and the three junctions on three solver ports of the plate's one port
-since 189c153; the unprepared case), test_cluster_plan.cpp (`PlanScene`'s lockstep cases),
+built failing since 27488a8; `PlanScene`'s junction ports on host rows, one on the row of strings
+0, 1 and 3 since 73b594d, and the three junctions on three solver ports of the plate's one port
+since 4bfadfa; the unprepared case), test_cluster_plan.cpp (`PlanScene`'s lockstep cases),
 test_assembly_process.cpp and test_t21_rt.cpp's misuse case. Round 1's mutants D4 (inputs
 replayed after A6's begin), D18 (host banks' free passes after `f_start_`), D8 (an unprepared
 sample without its hooks) and D10 (its audit not zeroed) pass T21's Leg A (serial executors,
 quick, both precisions, 108 runs each; D4 and D18 the pool's cases too) and are caught there; so
 are round 2's E1 (a row's reactions chained from +0, e_S added last) and E3 (the failure count
-copied after the first solve), which passed every check before a5a3372 and 43f64d8, and round 3's
+copied after the first solve), which passed every check before 73b594d and 27488a8, and round 3's
 F1 (X3's scatter in reverse port order), F18a and F18c (`StringKey`'s and `KeyChord`'s hooks keeping
-the first call's buffers), which passed every check before 189c153 and 4352108.
+the first call's buffers), which passed every check before 4bfadfa and cdbf6cc.
 
 | Check | Result |
 | --- | --- |
-| Leg B, 8cb1ff7 against f53a70a (`JobPlan`'s shape, 21 min) | tests: 558 in common, 0 differ in double and in float, 0 in NaN bits or zero signs alone; scenes (quick) 108, 0 differ; renders 17, 0 differ. The base against itself: one status, `mutant_M6a_straggler`'s (an expected failure whose hang ends in one of two checks: exit 3 or 42) |
-| Leg B, 9256e23 against its parent (the plan's carving) | tests: 561 in common, 0 differ in double and float, the 22 added pass; scenes 108, 0 differ; renders 17, 0 differ |
-| Leg B, 1744b1c against its parent (the assemblies' bound) | tests: 583 in common, 581 the same in both builds; the other two, the re-prepare case this commit changed (a string struck at 0.29 of its length instead of 0.31), give the base's digests with 0.31 put back; scenes 108, renders 17: 0 differ |
-| Leg B, 68eaba4 against 1744b1c (the binding fuzz; `lpt`'s cost row) | tests: 587 in common, 0 differ; scenes 108, renders 17: 0 differ |
-| Leg B, 0ddd3b2 against 68eaba4 (`boundary_audit` extracted) | scenes 108, 0 differ (the scene digest audits every odd sample, so the extracted terms run there); renders 17, 0 differ; tests 593 in common, the only differences the timing-dependent threaded tests (below), which differ base against base too |
-| Leg B, bf18c6a against its parent (the job path) | scenes 108, renders 17: 0 differ; tests 593 in common, 14 added pass; the non-threaded binding fuzz (about 153,000 kernel passes, now through S1's units at caps 1-8) keeps the base's digest; only the timing-dependent threaded tests differ |
-| Leg B, 3626c20, da97baa, 178a588 (the assemblies' extractions) and 06640ca (`process()` through jobs), each against its parent | tests 607, 609, 611 and 613 in common, double and float: only the timing-dependent threaded tests differ; scenes 108, renders 17: 0 differ (the outputs in double through their float casts alone: above); the 2, 2, 2 and 6 added pass |
-| T21's scene library before and after 42de8c8 (Leg B's scene digest, the same core) | 108 scene runs each, 0 differ; the new library on f53a70a's core (no bound, no observer) compiles and gives the same 108 digests |
+| Leg B, fb5c595 against 3ed4992 (`JobPlan`'s shape, 21 min) | tests: 558 in common, 0 differ in double and in float, 0 in NaN bits or zero signs alone; scenes (quick) 108, 0 differ; renders 17, 0 differ. The base against itself: one status, `mutant_M6a_straggler`'s (an expected failure whose hang ends in one of two checks: exit 3 or 42) |
+| Leg B, 4c3ebbd against its parent (the plan's carving) | tests: 561 in common, 0 differ in double and float, the 22 added pass; scenes 108, 0 differ; renders 17, 0 differ |
+| Leg B, 57be4b2 against its parent (the assemblies' bound) | tests: 583 in common, 581 the same in both builds; the other two, the re-prepare case this commit changed (a string struck at 0.29 of its length instead of 0.31), give the base's digests with 0.31 put back; scenes 108, renders 17: 0 differ |
+| Leg B, 5f92c1d against 57be4b2 (the binding fuzz; `lpt`'s cost row) | tests: 587 in common, 0 differ; scenes 108, renders 17: 0 differ |
+| Leg B, f8264a4 against 5f92c1d (`boundary_audit` extracted) | scenes 108, 0 differ (the scene digest audits every odd sample, so the extracted terms run there); renders 17, 0 differ; tests 593 in common, the only differences the timing-dependent threaded tests (below), which differ base against base too |
+| Leg B, 6a828f2 against its parent (the job path) | scenes 108, renders 17: 0 differ; tests 593 in common, 14 added pass; the non-threaded binding fuzz (about 153,000 kernel passes, now through S1's units at caps 1-8) keeps the base's digest; only the timing-dependent threaded tests differ |
+| Leg B, c0388a5, b29b590, 0f00a98 (the assemblies' extractions) and b94b6df (`process()` through jobs), each against its parent | tests 607, 609, 611 and 613 in common, double and float: only the timing-dependent threaded tests differ; scenes 108, renders 17: 0 differ (the outputs in double through their float casts alone: above); the 2, 2, 2 and 6 added pass |
+| T21's scene library before and after 356b386 (Leg B's scene digest, the same core) | 108 scene runs each, 0 differ; the new library on 3ed4992's core (no bound, no observer) compiles and gives the same 108 digests |
 | Leg A, the serial executors (`SerialSync` and `SpinWait` at P = 1; an executor of P whose workers never come, P = 2-8), quick, 2 seeds | every scene of the library, both precisions, the three policies in turn: per precision 54 runs, 84,736 jobs (42,464 audited), 215,424 samples, 7,631 efforts staged, the maps redrawn 2,242 times; 0 differences per sample and at the end; 8 cases of 13-17 s in ctest, in parallel with the suite |
-| Leg A, the test pool's threads (dev), quick | one run per scene (P = 1-8 and the five policies in turn; its seed and precision drawn from its index): double 14 runs, float 13; every cap 1-8; every threaded run with a worker in a job (the check asks for half of them: 9294cfc); 720,762 and 598,368 units run by workers, 380 and 144 straggler holds with 0 units after one, 2,944 and 1,262 late entries, 809 and 315 jobs sat out, about 41,000 and 40,000 parks inside jobs; 0 differences; 14 and 15 s |
+| Leg A, the test pool's threads (dev), quick | one run per scene (P = 1-8 and the five policies in turn; its seed and precision drawn from its index): double 14 runs, float 13; every cap 1-8; every threaded run with a worker in a job (the check asks for half of them: a11671d); 720,762 and 598,368 units run by workers, 380 and 144 straggler holds with 0 units after one, 2,944 and 1,262 late entries, 809 and 315 jobs sat out, about 41,000 and 40,000 parks inside jobs; 0 differences; 14 and 15 s |
 | Leg A under ThreadSanitizer, the TSan cuts | every scene's cut at every P of 1-4 (`BDSM_P3_MAX_P=4`, CI's) under `SpinWait` and the hooked spin policy, each scene in one precision: 56 runs in double and 52 in float, 81 threaded runs each with a worker in a job, 178,035 worker units; 0 differences, 0 reports, 340 s. At P = 1-8 (`ci_local.sh tsan`): the double case 374 s and the float 319 s, 0 reports |
 | The job path on `PlanScene` and a `KeyChord`'s sub-stepped keys (`test_cluster_job.cpp`; since round 2 a junction on a row of strings, and the chord built failing too; since round 3 the plate's three junctions on three solver ports of its one port) | the serial step's bits, compared by T21's records after every job of random length, cap and Audit, through the serial executors and the test pool at P = 2-8 (every seeded control); under TSan 5,482-25,518 worker units per P and scene, 0 reports |
 | The assemblies through jobs (`test_assembly_process.cpp`) | the serial `process()`'s bits (records, outputs, telemetry and the observed doubles) for calls of 1-97 samples across ticks, a cap per call (since round 3 each call writing somewhere new, with one of two observers or none); the test pool at P = 2-8: 1,976-15,092 worker units per P, 0 TSan reports |
@@ -7546,22 +7554,22 @@ the first call's buffers), which passed every check before 189c153 and 4352108.
 The timing-dependent threaded tests are "binding fuzz with threads: ..." and "prepare, init and
 destruction of a bound cluster with every worker held as a straggler" (their work, and so their
 kernel-pass digests, depend on when the stragglers are released) and `mutant_M6a_straggler`'s exit
-status: Leg B's determinism check listed them in every run from 68eaba4 to d5ef8cb, base against
+status: Leg B's determinism check listed them in every run from 5f92c1d to 7451dde, base against
 base included, and run.sh exited 1. T21's two real-time cases (the probe's and RealtimeSanitizer's)
 are timing-dependent too: they run more blocks until every worker has entered a job (the probe's
 21,012,224, 21,252,096 and 16,969,216 kernel passes in three runs of one build), which no Leg B saw
-before round 1, since none had a base with them. Since 9c45f9b and 92a2c32 (round 1) these four
+before round 1, since none had a base with them. Since 01983a2 and 5b2ab92 (round 1) these four
 cases (six ctest tests: test_cluster_plan's two in both precisions) carry the timing-dependent
 label (their Catch2 tag), digests.py compares their exit status alone
 and an expected failure's as failed or passed, and run.sh's exit status reads Leg B's 0
-differences again (below). Round 2's whole Leg B (73deb97 against f53a70a) still exited 1: besides
-the scene digest's self-test, which a977e4e changed on purpose, the straggler case failed its own
+differences again (below). Round 2's whole Leg B (17e7364 against 3ed4992) still exited 1: besides
+the scene digest's self-test, which b7d6667 changed on purpose, the straggler case failed its own
 coverage check in both digest builds, since `digests.py ctest` ran it beside seven other tests (it
-ignored `RUN_SERIAL`) and 200 jobs passed with no worker held. Since c65e865 the case waits for a hold up to 30 s a round,
-and since 30b6a1e `digests.py ctest` runs the `RUN_SERIAL` tests alone after the others, as ctest
+ignored `RUN_SERIAL`) and 200 jobs passed with no worker held. Since 942defc the case waits for a hold up to 30 s a round,
+and since b5d935c `digests.py ctest` runs the `RUN_SERIAL` tests alone after the others, as ctest
 does (round 2's section below).
 
-**The real-time checks** (bad374a; `t21/test_t21_rt.cpp`, every build):
+**The real-time checks** (34b9c85; `t21/test_t21_rt.cpp`, every build):
 - *The probe* from block one, at P = 2 and min(4, the cores), on the typical cut and the wired key
   (`BridgeKey::process()` through jobs: the FDN, the mics and the catch in its hooks): test_pool's
   check (P3.2) on the job path, a first instance and a fresh one, 48 blocks of 3 jobs. Here (dev,
@@ -7588,9 +7596,9 @@ does (round 2's section below).
   plan's other two topologies that use a part twice (a string twice, a string's bank as a plain
   bank) are test_cluster_plan.cpp's "one part, one use"; an unprepared cluster's jobs,
   test_cluster_job.cpp's; an assembly whose host update fails inside a job,
-  test_assembly_process.cpp's (9f1750b).
+  test_assembly_process.cpp's (5adb943).
 
-**The mutants** (0cd9e7f; each a checked patch, `scripts/mutants/`; the table in
+**The mutants** (8573af7; each a checked patch, `scripts/mutants/`; the table in
 `artifacts/m3/p3/p3-3/mutants.md`, from `scripts/mutants/run.sh`, and the Leg B runs of M18 and
 M19). Every mutant is caught where the plan expects it, at its first divergent sample and quantity:
 
@@ -7614,27 +7622,27 @@ its table (`scripts/mutants/run.sh`, 489 s, exit 0). Leg B ran on the scene dige
 applied in a shared clone; 117 and 121 s); M15 and M16 change job-only code, so Leg B, which never
 runs it, was not run on them (its test digests would fail on T21's test, Leg A's result).
 
-**The M7** (748fca7): `ci_local.sh embedded` (Arm GNU Toolchain 14.3.1, in `~/opt`) links the three
+**The M7** (835d99c): `ci_local.sh embedded` (Arm GNU Toolchain 14.3.1, in `~/opt`) links the three
 ELFs; `bdsm_firmware_smoke.elf` passes the nm check with 404 symbols (312 before), none of pthread,
 `std::thread`, atomic wait or a 64-bit atomic; text 822,428 bytes (571,060 before: +251,368, the
 cluster's job path instantiated for float with `SerialSync`, both Audits), data 25,804, bss 66,268.
-The smoke built for the host exits 0 after 2,000 jobs. At 9294cfc `ci_local.sh embedded` passes
+The smoke built for the host exits 0 after 2,000 jobs. At a11671d `ci_local.sh embedded` passes
 again: the three ELFs link, and `bdsm_firmware_smoke.elf` passes the nm check with the same 404
 symbols and text.
 
-**Tests** at 9294cfc (dd4b4e2 and this entry change no code):
-- ctest (dev) 649/649 in 124 s, 0 warnings (623 in 87 s at builder 3's head; 42de8c8 to 0cd9e7f add
+**Tests** at a11671d (db14682 and this entry change no code):
+- ctest (dev) 649/649 in 124 s, 0 warnings (623 in 87 s at builder 3's head; 356b386 to 8573af7 add
   26: test_t21's 10, test_t21_rt's 4 and test_t21_mutants' 12); pytest 636 passed, 2 skipped (612
   before: test_mutants.py checks the twelve new patches).
 - T21's quick check in the default ctest (the plan's question 6, about 60 s): the serial executors'
   8 cases take 13-17 s each, in parallel with the suite; the pool's 2 cases 14-15 s each, the
   real-time cases 13 s and the mutants' checks about 5 s, each alone (RUN_SERIAL). The suite went
-  from 87 to 125 s of wall time with 42de8c8 to 0cd9e7f.
+  from 87 to 125 s of wall time with 356b386 to 8573af7.
 - `scripts/ci_local.sh gcc asan rtsan tsan float release embedded`, one job at a time under the
   shared lock (the machine loaded by another workflow's builds, load1 5-11): gcc (g++-16, -Werror)
-  at 0cd9e7f 649/649 in 138 s (9294cfc changes only test code sized for sanitizers and a coverage
-  bound, which can only pass more); asan at 0cd9e7f 644 of 646, the two pool cases' coverage check
-  (fixed in 9294cfc). At 9294cfc: asan (Debug ASan+UBSan) 646/646 in 1,487 s, the eight threaded
+  at 8573af7 649/649 in 138 s (a11671d changes only test code sized for sanitizers and a coverage
+  bound, which can only pass more); asan at 8573af7 644 of 646, the two pool cases' coverage check
+  (fixed in a11671d). At a11671d: asan (Debug ASan+UBSan) 646/646 in 1,487 s, the eight threaded
   mutants' checks skipped by design, 0 reports; rtsan (LLVM 23, -Werror) 648 in 410 s (the
   Debug-only case skipped), 0 reports; tsan (LLVM 23, -Werror, P = 1-8) 63/63 in 1,522 s (two
   skipped by design), 0 reports, T21's cases 917 s of it; float 647/647 in 128 s; release (-Werror)
@@ -7644,48 +7652,48 @@ symbols and text.
 **Benchmarks** (report-only, the machine not quiet; release, double, interleaved rounds, each
 commit's message has its rounds and load):
 - *The A/B of every commit that changes the step's code or moves its memory*, against its parent,
-  read-tests.md 5.1's list: 9256e23 (the carving moves every cluster's memory) minima x0.989-1.023
-  (geomean 1.001), medians x0.987-1.024, with one benchmark outside noise (below); 0ddd3b2 minima
-  x0.990-1.003, medians x0.974-1.003; bf18c6a (`sizeof(Cluster)` 2,192 -> 2,224 bytes) minima
-  x0.986-1.009 (geomean 0.997), medians x0.961-1.015; the assemblies' three extractions and 06640ca,
+  read-tests.md 5.1's list: 4c3ebbd (the carving moves every cluster's memory) minima x0.989-1.023
+  (geomean 1.001), medians x0.987-1.024, with one benchmark outside noise (below); f8264a4 minima
+  x0.990-1.003, medians x0.974-1.003; 6a828f2 (`sizeof(Cluster)` 2,192 -> 2,224 bytes) minima
+  x0.986-1.009 (geomean 0.997), medians x0.961-1.015; the assemblies' three extractions and b94b6df,
   on the assemblies' benchmarks and two cluster controls, minima x0.989-1.013 (geomeans
-  0.999-1.003). For example `BM_DamperTypical/0` 32.647 -> 32.554 us (9256e23), `BM_BridgeKey/0`
-  121.917 -> 122.853 us (178a588), `TopChordFF/10/1` 3,882.7 -> 3,897.9 us (3626c20), minima. The
+  0.999-1.003). For example `BM_DamperTypical/0` 32.647 -> 32.554 us (4c3ebbd), `BM_BridgeKey/0`
+  121.917 -> 122.853 us (0f00a98), `TopChordFF/10/1` 3,882.7 -> 3,897.9 us (c0388a5), minima. The
   suite against `bench/baseline.json` at each: 215 compared, none above +15%.
 - *The one outside noise*: `BM_PianoScaleTwoAxisWired/230/48/1`, +2.1% to +2.5% in every round of
-  four sessions after 9256e23 (23.9-24.1 -> 24.4-24.8 us). Probed: the same commit with a bound of 0
+  four sessions after 4c3ebbd (23.9-24.1 -> 24.4-24.8 us). Probed: the same commit with a bound of 0
   by default (the same code layout) has the base's time, as has the base with its arena grown by the
   carving's size, touched or not; with an input log of 0 entries it stays slow. So it follows the
   job plan built in the carved memory, which the step never reads; the cause is not found.
-- *One the A/B of 06640ca did not run* (round 2): `BM_DampedSubsteppedKey/84/4/3`, a damper commit
+- *One the A/B of b94b6df did not run* (round 2): `BM_DampedSubsteppedKey/84/4/3`, a damper commit
   on the six strings of a sub-stepped key (MIDI 84, K = 4: `set_engagement` staged, `lift_now`
   committing it), at control rate. Builder 3's A/B of the assemblies' commits ran a reduced list
-  with `/84/4/1` in its place. Round 2's cumulative A/B (f53a70a against 73deb97; release, double;
+  with `/84/4/1` in its place. Round 2's cumulative A/B (3ed4992 against 17e7364; release, double;
   6 interleaved rounds, load1 3.2-6.9; read-tests 5.1's 23 rows) has it at 327 -> 341 ns (x1.042
   minima, x1.057 medians), slower in every round, the other 22 rows x0.990-1.032 (geomean 1.004).
-  A bisect (f53a70a's binary, builder 3's and the head's, 6 rotated rounds) puts the step at
-  06640ca: 326-330 ns before it, 344.8 ns at 06640ca (x1.052 minimum, x1.063 median), 343.0 at the
-  head. About +17 ns per damper commit, report-only. The cause is not isolated: 06640ca adds
+  A bisect (3ed4992's binary, builder 3's and the head's, 6 rotated rounds) puts the step at
+  b94b6df: 326-330 ns before it, 344.8 ns at b94b6df (x1.052 minimum, x1.063 median), 343.0 at the
+  head. About +17 ns per damper commit, report-only. The cause is not isolated: b94b6df adds
   `StringKey`'s job members after all the others and changes its `process()`, which this
   benchmark's mode never calls.
 - *The job path at P = 1 against the serial step* (the plan: they must agree within noise, an excess
   reported with its cause before the merge). It does not agree:
-  - clusters (42c6f64; strings ordered by host row, as A5 is to emit them): the typical scene x1.025
+  - clusters (4abb533; strings ordered by host row, as A5 is to emit them): the typical scene x1.025
     (`SerialSync`) and x1.041 (`SpinWait`), the wired piano-scale cluster x1.030 and x1.056
     (minima). With the strings in the scenes' source order (a row's strings scattered through the
     run, so each row phase makes one kernel call per string, about 460 instead of one per run)
     x1.34-1.44, as read-schedule 5 foresaw;
-  - assemblies (7d7e9e3): `StringKey` x1.090 / x1.171, `BridgeKey` x1.067 / x1.105, the chord x1.021
+  - assemblies (b095988): `StringKey` x1.090 / x1.171, `BridgeKey` x1.067 / x1.105, the chord x1.021
     / x1.029. An attribution probe puts most of it in the cluster's job path itself, S1's fixed cost
     per sample at one participant (four driver stages and three phases, each an indirect call, an
     indirect call per unit, a loop per piece): 38-42 ns a sample of the `StringKey`'s 40-44, 104-110
     of the `BridgeKey`'s 151-170, more of a key's 0.5-2.5 us sample than of a piano-scale cluster's
     20-30 us. `SpinWait`'s tickets, claims and counts add 40-100 ns a sample; the `BridgeKey`'s
     hooks 45-60 ns more, cause not isolated.
-- 42de8c8 to dd4b4e2 change no step code and move no benchmark's memory (the scenes' participant
+- 356b386 to db14682 change no step code and move no benchmark's memory (the scenes' participant
   bound stays 1 in the benchmarks' builders): no A/B.
 
-**Adversarial round 1** (check-r1, at d5ef8cb, 2026-12-20; its notes `notes-check-r1.md`, its logs,
+**Adversarial round 1** (check-r1, at 7451dde, 2026-12-20; its notes `notes-check-r1.md`, its logs,
 patches and Leg B records `check-r1/`). It found no defect in the job path's behaviour or exactness:
 every serial statement the job copies matches `step()`'s (the folds' order, the X6 tail, the commit,
 the tick), and its re-runs gave this entry's numbers: Leg A through the serial executors (per
@@ -7693,7 +7701,7 @@ precision 54 runs, 84,736 jobs, 215,424 samples, 0 differences) and the pool at 
 differences), TSan at P = 1-8 (T21's pool cases, 216 runs, 0 reports; test_t21_rt and the mutants'
 checks, 0 reports), the probe, RealtimeSanitizer, the mutant table (31 rows, every mutant caught
 where expected, every control passing), the Cortex-M7 (PASS, 404 symbols, text 822,428 bytes) and
-Leg B of the head against f53a70a (tests 558 in common, 0 digest differences; scenes 108 and renders
+Leg B of the head against 3ed4992 (tests 558 in common, 0 digest differences; scenes 108 and renders
 17, 0 differ). Its own mutants of job-only code (D1-D4, D6-D8, D10, D11, D16 and D18, the table in
 its notes) are each caught somewhere; D5, in code both paths call, survived (the first finding). Its
 findings, two code defects in the checks and three in the write-up, are fixed in one batch (the
@@ -7701,25 +7709,25 @@ fixer's notes `notes-fix-r1.md`; logs `logs/fixr1-*` and `fix-r1/`):
 
 | Finding | Fix | Shown |
 | --- | --- | --- |
-| Code: Leg B cannot see the assemblies' outputs in double. Its mutant D5 (`BridgeKey`'s mic channels as g p + g y, not g (p + y)) changes 3,729 of 9,600 doubles of a struck key and 0 floats, and passed the scene digest (108 runs, 0 differ) | a977e4e: the scene digest hashes `Parts::observed` (the doubles `process()` hands its observer) as a digest of its own, `observed=`, where the tree's `process()` takes an observer (T21's `takes_observer`); digests.py compares it where both records carry it, lists it where one does, and fails a working tree that lost it | D5 against a977e4e: 4 of 108 scene runs differ (wired_key, both precisions and FP modes), the run digests equal and the observed ones not; localized to sample 3's `observed[0]` in double (one ulp) and sample 2's `observed[1]` in float (two); exit 1. The 108 run digests unchanged by the new scene digest (against round 1's records of d5ef8cb). Scenes against f53a70a (no observer: the library compiles there): 0 differ, 48 observed digests in the working tree only, exit 0; against d5ef8cb: 48 compared, 0 differ |
-| Code: Leg B's determinism check fails on noise, so run.sh exited 1 on every run whose base had the timing-dependent tests (the threaded binding fuzz: 146,332 or 248,648 kernel passes; M6a's exit status 42 or 3) | 9c45f9b: a Catch2 tag, [timing-dependent], becomes the test's ctest label (ADD_TAGS_AS_LABELS); digests.py compares a labelled test's exit status alone, an expected failure's (WILL_FAIL) as failed or passed, and run.sh's determinism check takes the labels from the working tree's records. 92a2c32: T21's probe and RealtimeSanitizer cases tagged too (the whole Leg B of a977e4e found the probe's work timing-dependent: the first with a base that has it) | The whole Leg B of 92a2c32 against a977e4e, a base with every timing-dependent test (T21's two unlabelled there): tests 647 in common per precision, 0 differences in the base's determinism check and against the working tree, 6 compared by exit status alone (the probe's kernel passes 16,969,216 and 16,934,400 in the base's two double runs); scenes 108 (48 observed digests compared) and renders 17, 0 differ; exit 0 |
+| Code: Leg B cannot see the assemblies' outputs in double. Its mutant D5 (`BridgeKey`'s mic channels as g p + g y, not g (p + y)) changes 3,729 of 9,600 doubles of a struck key and 0 floats, and passed the scene digest (108 runs, 0 differ) | b7d6667: the scene digest hashes `Parts::observed` (the doubles `process()` hands its observer) as a digest of its own, `observed=`, where the tree's `process()` takes an observer (T21's `takes_observer`); digests.py compares it where both records carry it, lists it where one does, and fails a working tree that lost it | D5 against b7d6667: 4 of 108 scene runs differ (wired_key, both precisions and FP modes), the run digests equal and the observed ones not; localized to sample 3's `observed[0]` in double (one ulp) and sample 2's `observed[1]` in float (two); exit 1. The 108 run digests unchanged by the new scene digest (against round 1's records of 7451dde). Scenes against 3ed4992 (no observer: the library compiles there): 0 differ, 48 observed digests in the working tree only, exit 0; against 7451dde: 48 compared, 0 differ |
+| Code: Leg B's determinism check fails on noise, so run.sh exited 1 on every run whose base had the timing-dependent tests (the threaded binding fuzz: 146,332 or 248,648 kernel passes; M6a's exit status 42 or 3) | 01983a2: a Catch2 tag, [timing-dependent], becomes the test's ctest label (ADD_TAGS_AS_LABELS); digests.py compares a labelled test's exit status alone, an expected failure's (WILL_FAIL) as failed or passed, and run.sh's determinism check takes the labels from the working tree's records. 5b2ab92: T21's probe and RealtimeSanitizer cases tagged too (the whole Leg B of b7d6667 found the probe's work timing-dependent: the first with a base that has it) | The whole Leg B of 5b2ab92 against b7d6667, a base with every timing-dependent test (T21's two unlabelled there): tests 647 in common per precision, 0 differences in the base's determinism check and against the working tree, 6 compared by exit status alone (the probe's kernel passes 16,969,216 and 16,934,400 in the base's two double runs); scenes 108 (48 observed digests compared) and renders 17, 0 differ; exit 0 |
 | Write-up: "each its own commit with 0 scene and render differences" offered as the proof of both extractions | The extraction paragraph above: proof for `boundary_audit`; review for the assemblies' outputs in double | - |
-| Write-up: test_cluster_job.cpp's unprepared case cannot fail without the audit's zeroing (D10, `audit_ = ClusterAudit{}` removed from `job_start`, passes it) | e0f1ccc: the twins step audited up to the failing tick, the audit required non-zero there | D10 now fails the case in both precisions at job 0 (`last_audit().dissipated` 1.573e-5 J where `step()` leaves 0, and the records differ); the real header passes it (576 assertions) |
+| Write-up: test_cluster_job.cpp's unprepared case cannot fail without the audit's zeroing (D10, `audit_ = ClusterAudit{}` removed from `job_start`, passes it) | 5cde15c: the twins step audited up to the failing tick, the audit required non-zero there | D10 now fails the case in both precisions at job 0 (`last_audit().dissipated` 1.573e-5 J where `step()` leaves 0, and the records differ); the real header passes it (576 assertions) |
 | Write-up: "Leg A sees every change to job-only code at every P" | Level 0 above and test_t21.cpp's header name the three configurations no scene of T21's library takes, and the tests that carry them | - |
 
 **Re-run for the fixes** (one heavy command at a time under the shared lock, the machine loaded by
 P3.5's workflow, load1 3-18):
 - ctest (dev) and pytest before each commit: 649/649 each time (one skip by design), 124-135 s;
   pytest 636, 639, 642 and 642 passed (2 skipped).
-- The whole Leg B of a977e4e against d5ef8cb (19:47-20:18): tests 647 in common per precision. The
+- The whole Leg B of b7d6667 against 7451dde (19:47-20:18): tests 647 in common per precision. The
   base against itself: 0 differences but the probe case's (both precisions), the four labelled
   tests compared by exit status. The base against the working tree: 4 differences per precision,
   the probe case's and the two test changes' (the unprepared case in both precisions, and the scene
-  digest's self-test), which d5ef8cb's sources, built in the working tree's digest build, reproduce
+  digest's self-test), which 7451dde's sources, built in the working tree's digest build, reproduce
   to the bit (72468 2dd49b9bf456f21c and 72468 bee7f10ee95c0b84; 32895944 e2a3bb0c5332aab5;
   `fix-r1/legb-explain/`). Scenes 108, 0 differ, 48 observed digests compared; renders 17, 0 differ.
-  Exit 1, on the probe case, which 92a2c32 labels.
-- The whole Leg B of 92a2c32 against a977e4e (21:40-22:11), a base with every timing-dependent
+  Exit 1, on the probe case, which 5b2ab92 labels.
+- The whole Leg B of 5b2ab92 against b7d6667 (21:40-22:11), a base with every timing-dependent
   test, T21's two unlabelled there: tests 647 in common per precision, 0 differences, the base
   against itself and against the working tree, 6 tests compared by exit status alone each time (the
   probe's kernel passes 16,969,216 and 16,934,400 in the base's two double runs); scenes 108, 0
@@ -7735,7 +7743,7 @@ P3.5's workflow, load1 3-18):
 - No A/B: the fixes change no step code and move no memory. The mutant table was not run again: no
   mutant's form changed (D5 and D10 are round 1's patches, run against the fixes as above).
 
-**Adversarial round 2** (check-r2, at 73deb97, 2026-12-20; its notes `notes-check-r2.md`, its logs,
+**Adversarial round 2** (check-r2, at 17e7364, 2026-12-20; its notes `notes-check-r2.md`, its logs,
 patches, probes and Leg B records `check-r2/`). The core was unchanged since round 1. It found no
 defect in the job path's behaviour or exactness, and its re-runs gave this entry's numbers again:
 dev with 0 warnings and ctest passing; Leg A's pool at P = 1-8 (double 14 runs and 729,591 worker
@@ -7752,12 +7760,12 @@ write-up, are fixed in one batch (the fixer's notes `notes-fix-r2.md`; logs `log
 
 | Finding | Fix | Shown |
 | --- | --- | --- |
-| Code: no check stepped a row whose scattered e_S is non-zero and whose strings chain onto it (`PlanScene`'s junctions sat on rows with no string). E1 (a row's reactions chained from +0, e_S added after them) passed every check; its probe had 149 of 150 jobs differ in double | a5a3372: `PlanScene`'s third junction, a spring-damper from the plate to board p0 (the row of strings 0, 1 and 3); the lockstep requires it loaded at the start of more than half the jobs (every job but the first) | E1 passes 73deb97's test_cluster_job (12 non-threaded cases); a5a3372's fails 8 of 12 (`PlanScene`'s lockstep, the hooks, the staged inputs, the unprepared case; both precisions: the lockstep in float at sample 1, `cluster0.bank_row.effort[0]`, in double at sample 6, `cluster0.delta[5]`), and 7 of test_cluster_plan's 28 |
-| Code: no check took a host Newton failure in a sample with sub-stepped groups, where the job's copy of `step()`'s failure count (`job_failures0_`) is read. E3 (the copy taken after the first solve) passed every check; its probe had 299 of 300 calls differ | 43f64d8: the chord lockstep builds the chord failing too (key 84 with one string, the host's scalar solve capped at one iteration), through the serial executors and the pool; it requires a sample whose host failed and was solved again for a pass (149 host failures, 96 such samples) | E3 passes 73deb97's test_cluster_job; 43f64d8's chord case fails in both precisions at its first job (sample 4: `counter.newton_failures` 3 in the reference, 6 in the job) |
-| Code: nothing checked the assemblies' early unbind in `init()`. E7 (`StringKey`'s removed) and E7b (`BridgeKey`'s and `KeyChord`'s) passed every check, each leaving a binding after a failed `init()`; the quiesce case only counted calls, which the cluster's own `init()` makes after the parts are carved | 73d0735: `LoneExecutor` records a watched arena's used bytes at each quiesce; the quiesce case requires `init()`'s first quiesce with 0 bytes used, for `StringKey` and both overloads of the other two; the binding case requires no binding after an `init()` into 256 bytes (out_of_memory), each assembly and overload | Both pass 73deb97's tests; against 73d0735's, E7 fails both cases at `StringKey` (its first quiesce with 20,224 or 34,048 bytes carved; still bound after the failed `init()`), E7b at `BridgeKey`'s stand-in overload (203,008-286,400 bytes) and `KeyChord`'s two; `BridgeKey`'s description overload, whose unbind E7b keeps, passes |
-| Code: test_cluster_plan's straggler case failed at random under load (200 jobs with no worker held), and `digests.py ctest` ran it beside seven other tests: the round's whole Leg B exited 1 on it | c65e865: the case waits for a hold up to 30 s a round (a round with none still fails); 30b6a1e: `digests.py ctest` runs the `RUN_SERIAL` tests alone after the parallel batch, as ctest does | 16 copies at once, 3 rounds each, the binaries interleaved: the old loop failed 4, 3 and 5 of 16 copies ("3 > 3"), the new 0 of 16 (up to 445 jobs before a hold); test_level0.py's new case failed on the old digests.py (the serial test overlapping another) and passes; Leg B's test digests at 30b6a1e (below): six runs, the case passing in each, exit 0 |
-| Write-up: the list of job paths no T21 scene takes was incomplete, and for a solver port on a host bank the smoke tests did not show E1 | Level 0 above and test_t21.cpp's header (a5a3372, 43f64d8) name five paths and the tests that show each; E1 and E3 are caught there now | - |
-| Write-up: the benchmarks omitted `BM_DampedSubsteppedKey/84/4/3`, beyond noise since 06640ca, whose A/B ran a reduced list | Benchmarks and the open questions report it (+17 ns per damper commit, report-only, cause not isolated), and this round's two readings of `BM_PianoScaleTwoAxisWired/230/48/1` | - |
+| Code: no check stepped a row whose scattered e_S is non-zero and whose strings chain onto it (`PlanScene`'s junctions sat on rows with no string). E1 (a row's reactions chained from +0, e_S added after them) passed every check; its probe had 149 of 150 jobs differ in double | 73b594d: `PlanScene`'s third junction, a spring-damper from the plate to board p0 (the row of strings 0, 1 and 3); the lockstep requires it loaded at the start of more than half the jobs (every job but the first) | E1 passes 17e7364's test_cluster_job (12 non-threaded cases); 73b594d's fails 8 of 12 (`PlanScene`'s lockstep, the hooks, the staged inputs, the unprepared case; both precisions: the lockstep in float at sample 1, `cluster0.bank_row.effort[0]`, in double at sample 6, `cluster0.delta[5]`), and 7 of test_cluster_plan's 28 |
+| Code: no check took a host Newton failure in a sample with sub-stepped groups, where the job's copy of `step()`'s failure count (`job_failures0_`) is read. E3 (the copy taken after the first solve) passed every check; its probe had 299 of 300 calls differ | 27488a8: the chord lockstep builds the chord failing too (key 84 with one string, the host's scalar solve capped at one iteration), through the serial executors and the pool; it requires a sample whose host failed and was solved again for a pass (149 host failures, 96 such samples) | E3 passes 17e7364's test_cluster_job; 27488a8's chord case fails in both precisions at its first job (sample 4: `counter.newton_failures` 3 in the reference, 6 in the job) |
+| Code: nothing checked the assemblies' early unbind in `init()`. E7 (`StringKey`'s removed) and E7b (`BridgeKey`'s and `KeyChord`'s) passed every check, each leaving a binding after a failed `init()`; the quiesce case only counted calls, which the cluster's own `init()` makes after the parts are carved | ee3fe71: `LoneExecutor` records a watched arena's used bytes at each quiesce; the quiesce case requires `init()`'s first quiesce with 0 bytes used, for `StringKey` and both overloads of the other two; the binding case requires no binding after an `init()` into 256 bytes (out_of_memory), each assembly and overload | Both pass 17e7364's tests; against ee3fe71's, E7 fails both cases at `StringKey` (its first quiesce with 20,224 or 34,048 bytes carved; still bound after the failed `init()`), E7b at `BridgeKey`'s stand-in overload (203,008-286,400 bytes) and `KeyChord`'s two; `BridgeKey`'s description overload, whose unbind E7b keeps, passes |
+| Code: test_cluster_plan's straggler case failed at random under load (200 jobs with no worker held), and `digests.py ctest` ran it beside seven other tests: the round's whole Leg B exited 1 on it | 942defc: the case waits for a hold up to 30 s a round (a round with none still fails); b5d935c: `digests.py ctest` runs the `RUN_SERIAL` tests alone after the parallel batch, as ctest does | 16 copies at once, 3 rounds each, the binaries interleaved: the old loop failed 4, 3 and 5 of 16 copies ("3 > 3"), the new 0 of 16 (up to 445 jobs before a hold); test_level0.py's new case failed on the old digests.py (the serial test overlapping another) and passes; Leg B's test digests at b5d935c (below): six runs, the case passing in each, exit 0 |
+| Write-up: the list of job paths no T21 scene takes was incomplete, and for a solver port on a host bank the smoke tests did not show E1 | Level 0 above and test_t21.cpp's header (73b594d, 27488a8) name five paths and the tests that show each; E1 and E3 are caught there now | - |
+| Write-up: the benchmarks omitted `BM_DampedSubsteppedKey/84/4/3`, beyond noise since b94b6df, whose A/B ran a reduced list | Benchmarks and the open questions report it (+17 ns per damper commit, report-only, cause not isolated), and this round's two readings of `BM_PianoScaleTwoAxisWired/230/48/1` | - |
 
 **Re-run for round 2's fixes** (one heavy command at a time under the shared lock, the machine
 loaded by P3.5's workflow, load1 3-15):
@@ -7772,22 +7780,22 @@ loaded by P3.5's workflow, load1 3-15):
   per P and precision, and the failing chord's host failed in a sample its groups' passes solved
   again at every P; the straggler case needed 1 job before each hold; the threaded binding fuzz 2-6
   straggler holds per seed.
-- Leg B's test digests of the working tree at 30b6a1e against 30b6a1e (`scripts/level0/run.sh` with
+- Leg B's test digests of the working tree at b5d935c against b5d935c (`scripts/level0/run.sh` with
   `LEVEL0_SCENES=0 LEVEL0_RENDERS=0`, -j 8, 01:06-01:35: no core line changed, and the scene and
   render digests run no test; the round's digests.py): 647 tests per precision in each of the six
   runs, the 50 `RUN_SERIAL` ones alone after the batch (94-95 s of each run's 915-927 test
   seconds); the base against itself and against the working tree 0 differences in both precisions,
   6 tests compared by exit status alone; the straggler case passed in all six runs; exit 0
-  (`fix-r2/legb-null-30b6a1e.log`, records in `fix-r2/legb-null-30b6a1e-out/`).
+  (`fix-r2/legb-null-b5d935c.log`, records in `fix-r2/legb-null-b5d935c-out/`).
 - No A/B: the fixes change no step code and move no memory. T21 and the mutant table were not run
   again: no T21 code and no mutant's form changed (test_t21.cpp's header is a comment).
 
-**Adversarial round 3** (check-r3, at 3e4f6cb, 2026-12-21; its notes `notes-check-r3.md`, its logs,
+**Adversarial round 3** (check-r3, at b3c8ceb, 2026-12-21; its notes `notes-check-r3.md`, its logs,
 scripts, patches, probes, Leg B records and A/B files `check-r3/`). The core was unchanged since
-round 1 (`git diff d5ef8cb 3e4f6cb -- core pools` is empty). It found no defect in the job path's
+round 1 (`git diff 7451dde b3c8ceb -- core pools` is empty). It found no defect in the job path's
 behaviour or exactness: S1 as built matches ADR-0003 4.3 with the plan's two departures, X6 matches
 `apply_phase`'s steps 7-11 statement for statement, and the assemblies' serial loops differ from
-f53a70a's only by the extractions and 06640ca's bound branch. Its re-runs gave this entry's numbers
+3ed4992's only by the extractions and b94b6df's bound branch. Its re-runs gave this entry's numbers
 again (the machine shared with P3.5's and P6.1's workflows, load1 2.6-12):
 - dev, 0 warnings; ctest 649/649 in 134.7 s; pytest 643 passed. GCC 16 (-Werror), the float
   preset (-Werror) and ASan+UBSan on the three suites round 2 changed: 0 warnings, all pass, 0 ASan
@@ -7800,16 +7808,16 @@ again (the machine shared with P3.5's and P6.1's workflows, load1 2.6-12):
   1, 2 and 4, 120 blocks each, no report) and the probe (every participant in all 48 regions,
   workers in 144 jobs, 0 allocations, at most one wake per block, the windows' 0 system calls,
   faults only in a first instance's block 0: 14 and 1).
-- Leg B per commit, the head's scene digest built against each of the 13 trees from f53a70a and
-  against round 2's instrumented f53a70a: every commit against its parent 108 runs, 0 differ, the
-  observed doubles compared where both sides have them (12, 44, 48, 48), 0 differ; 3626c20,
-  da97baa, 178a588, 06640ca and 3e4f6cb against the instrumented base (12, 44, 48, 48 and 48
-  observed digests), 0 differ. The whole Leg B of 3e4f6cb against f53a70a: tests 558 in common per
+- Leg B per commit, the head's scene digest built against each of the 13 trees from 3ed4992 and
+  against round 2's instrumented 3ed4992: every commit against its parent 108 runs, 0 differ, the
+  observed doubles compared where both sides have them (12, 44, 48, 48), 0 differ; c0388a5,
+  b29b590, 0f00a98, b94b6df and b3c8ceb against the instrumented base (12, 44, 48, 48 and 48
+  observed digests), 0 differ. The whole Leg B of b3c8ceb against 3ed4992: tests 558 in common per
   precision, the base against itself 0 differences, against the working tree only
-  `scene_digest_self_test` (a977e4e's intended change, the digest round 2 recorded), the 89 added
+  `scene_digest_self_test` (b7d6667's intended change, the digest round 2 recorded), the 89 added
   tests passing; scenes 108 and renders 17, 0 differ; exit 1 on the self-test alone, as round 2's.
 - Benchmarks (report-only, release, double, 6 interleaved rounds, load1 2.6-9.0): the cumulative A/B
-  against f53a70a on read-tests 5.1's 23 rows, minima x0.988-1.040 (geomean 1.004), medians
+  against 3ed4992 on read-tests 5.1's 23 rows, minima x0.988-1.040 (geomean 1.004), medians
   x0.986-1.050; `BM_DampedSubsteppedKey/84/4/3` 327 -> 340 ns (x1.040 minima, x1.050 medians) and
   `BM_PianoScaleTwoAxisWired/230/48/1` 23.921 -> 24.357 us (x1.018, x1.038), each slower in all six
   rounds (the open questions). The job path at P = 1 against `step()` (minima, `SerialSync` /
@@ -7827,11 +7835,11 @@ fixer's notes `notes-fix-r3.md`; logs `logs/fixr3-*` and `fix-r3/`):
 
 | Finding | Fix | Shown |
 | --- | --- | --- |
-| Code: no check put several solver ports on one bank port, where X3 adds the solve's efforts into the row in port order (with three non-zero ones the order is the sum's rounding). F1 (the scatter from the last port to the first) passed every check; its probe (`PlanScene`'s spring-dampers each on a solver port of their own on the plate) failed 8 of 12 cases | 189c153: `PlanScene`'s rigid junction keeps its plate port, the two spring-dampers each take a `bank_port(2, 0)` of their own (three solver ports on the plate's one port); the lockstep requires all three loaded at the start of more than half the jobs (every job but the first) | F1 passes 3e4f6cb's test_cluster_job (12 non-threaded cases, 110,530 assertions; the threaded case at P = 2-8) and test_cluster_plan (28 non-threaded cases); 189c153's test_cluster_job fails 8 of 12 (the PlanScene lockstep, the staged inputs, the hooks, the unprepared case, both precisions; sample 3: in double `cluster0.f_end[4]`, 3 ulps, in float the plate's row `cluster0.bank_row.effort[8]`, 4 ulps) and the threaded case, its test_cluster_plan 5 of 28 |
-| Code: no check gave a bound assembly new buffers on a later call (every check reused its call buffers and observer), so F18a (`StringKey`'s hooks keeping the first call's out, telemetry and observer) and F18c (`KeyChord`'s keeping the first out) passed every check; their probe (calls of 48 into out + k) had 2,400 of 2,400 outputs differ | 4352108: the job lockstep writes each call from its first sample of buffers as long as the run (the telemetry offset alike, from one of two structs in turn), hands on one of each twin's two observers or none in turn, gives an observed fifth call no output buffer and every seventh no telemetry, and compares every sample written so far and that an observer not handed on saw nothing | Against 3e4f6cb's test (152,178 assertions; threaded 21,836) F18a and F18c pass and F18b crashes (exit 139); against 4352108's, F18a fails at the `StringKey`'s second call (sample 11: the observer not handed on saw it), F18c at the chord's (sample 85: the outputs), F18b four cases by their bits and no crash, each in both precisions; F18a and F18c fail the threaded case too |
-| Write-up: test_cluster_job's hooks case claimed the hooks run after the tick, and noted only the clock and the energy; F2 (the tick after the hooks) passed it | 3ee0142: the hooks note the sleep tick's count (`ClusterTestAccess::tick`), compared with the reference's before and after each step; the claim leaves the sub-stepped keys' commit to T21's Leg A, which catches M12a | F2 passes 4352108's test_cluster_job (110,542 assertions) and fails 3ee0142's hooks case in both precisions (after_tail at sample 0 sees the count 0, the reference 1) |
-| Write-up: test_cluster_plan's assemblies' quiesce case claimed their destructors quiesce "before anything of them goes", shown by a count the cluster's own job plan raises too (F12 passed, with no effect) | 2ca58f4, comments only: their destruction quiesces the executor; the count cannot show the order, and by rt/job.hpp's rule R1 no straggler reads an assembly's members, so no test here could | `scripts/docs_check.py --staged`: OK |
-| Write-up: Level 0 and test_t21.cpp's header said Leg A sees job-only changes on the paths T21's scenes take, which F18a and F18c (on such a path) belie, and the uncovered paths lacked F1's | Level 0 above and test_t21.cpp's header (189c153, 4352108): the call buffers' exception and six paths no scene takes | - |
+| Code: no check put several solver ports on one bank port, where X3 adds the solve's efforts into the row in port order (with three non-zero ones the order is the sum's rounding). F1 (the scatter from the last port to the first) passed every check; its probe (`PlanScene`'s spring-dampers each on a solver port of their own on the plate) failed 8 of 12 cases | 4bfadfa: `PlanScene`'s rigid junction keeps its plate port, the two spring-dampers each take a `bank_port(2, 0)` of their own (three solver ports on the plate's one port); the lockstep requires all three loaded at the start of more than half the jobs (every job but the first) | F1 passes b3c8ceb's test_cluster_job (12 non-threaded cases, 110,530 assertions; the threaded case at P = 2-8) and test_cluster_plan (28 non-threaded cases); 4bfadfa's test_cluster_job fails 8 of 12 (the PlanScene lockstep, the staged inputs, the hooks, the unprepared case, both precisions; sample 3: in double `cluster0.f_end[4]`, 3 ulps, in float the plate's row `cluster0.bank_row.effort[8]`, 4 ulps) and the threaded case, its test_cluster_plan 5 of 28 |
+| Code: no check gave a bound assembly new buffers on a later call (every check reused its call buffers and observer), so F18a (`StringKey`'s hooks keeping the first call's out, telemetry and observer) and F18c (`KeyChord`'s keeping the first out) passed every check; their probe (calls of 48 into out + k) had 2,400 of 2,400 outputs differ | cdbf6cc: the job lockstep writes each call from its first sample of buffers as long as the run (the telemetry offset alike, from one of two structs in turn), hands on one of each twin's two observers or none in turn, gives an observed fifth call no output buffer and every seventh no telemetry, and compares every sample written so far and that an observer not handed on saw nothing | Against b3c8ceb's test (152,178 assertions; threaded 21,836) F18a and F18c pass and F18b crashes (exit 139); against cdbf6cc's, F18a fails at the `StringKey`'s second call (sample 11: the observer not handed on saw it), F18c at the chord's (sample 85: the outputs), F18b four cases by their bits and no crash, each in both precisions; F18a and F18c fail the threaded case too |
+| Write-up: test_cluster_job's hooks case claimed the hooks run after the tick, and noted only the clock and the energy; F2 (the tick after the hooks) passed it | 970de2f: the hooks note the sleep tick's count (`ClusterTestAccess::tick`), compared with the reference's before and after each step; the claim leaves the sub-stepped keys' commit to T21's Leg A, which catches M12a | F2 passes cdbf6cc's test_cluster_job (110,542 assertions) and fails 970de2f's hooks case in both precisions (after_tail at sample 0 sees the count 0, the reference 1) |
+| Write-up: test_cluster_plan's assemblies' quiesce case claimed their destructors quiesce "before anything of them goes", shown by a count the cluster's own job plan raises too (F12 passed, with no effect) | 01437e8, comments only: their destruction quiesces the executor; the count cannot show the order, and by rt/job.hpp's rule R1 no straggler reads an assembly's members, so no test here could | `scripts/docs_check.py --staged`: OK |
+| Write-up: Level 0 and test_t21.cpp's header said Leg A sees job-only changes on the paths T21's scenes take, which F18a and F18c (on such a path) belie, and the uncovered paths lacked F1's | Level 0 above and test_t21.cpp's header (4bfadfa, cdbf6cc): the call buffers' exception and six paths no scene takes | - |
 
 **Re-run for round 3's fixes** (one heavy command at a time under the shared lock, the machine
 shared with the other workflows, load1 3.6-9.2):
@@ -7847,11 +7855,11 @@ shared with the other workflows, load1 3.6-9.2):
   the assemblies' 2,415-15,457.
 - GCC 16 (-Werror), the float preset and ASan+UBSan (Debug), the three suites built and run whole
   (05:00-05:08): 0 warnings, all pass, 0 ASan or UBSan reports.
-- Not run again: Leg B (no core line changed: `git diff 3e4f6cb HEAD -- core pools` is empty), T21
+- Not run again: Leg B (no core line changed: `git diff b3c8ceb HEAD -- core pools` is empty), T21
   beyond ctest's quick check (no T21 code changed: test_t21.cpp's header is a comment), the mutant
   table (no mutant's form changed) and the A/B (no step code or memory moved).
 
-**CI's first run** (PR #19, at 3ef3453 with `main` merged in, 2026-12-21). It failed in three ways,
+**CI's first run** (PR #19, at 8660198 with `main` merged in, 2026-12-21). It failed in three ways,
 all fixed in one commit:
 - *macOS 15's Xcode did not compile the job path* (Apple clang 17, LLVM 19: build-test macos-arm64,
   plugins macos, python macos-15). `-Wfunction-effects` rejected `ClusterPlan::spec`'s `fns[k]`:
@@ -7885,7 +7893,7 @@ all fixed in one commit:
   - The fix: the first elastic draw (r = 2) runs at the cores. Every P of 1-8 still runs (P = 7 also
     at r = 10).
 - *The sanitizers job* did not fail a test: its runner was shut down during the build (exit 143).
-  - It happened again at 3bf44dc, 4.5 minutes in. Both times ninja was compiling the test files,
+  - It happened again at bdf92de, 4.5 minutes in. Both times ninja was compiling the test files,
     eight at once (the asan build preset's jobs).
   - Under ASan P3.3's largest tests take 2.0-3.3 GiB each to compile (measured here with LLVM 23:
     `test_t21.cpp` 3.33 GiB, `test_cluster_job.cpp` 2.92, `test_assembly_process.cpp` 2.72,
@@ -7908,7 +7916,7 @@ all fixed in one commit:
   | 4 | 32 / 14 | 359 / 105 |
   | 3 | 17 / 4 | 235 / 73 |
 
-- Leg B against 3ef3453 (scenes, quick; no test digests or renders): 108 common keys, 0 differ, 0 in
+- Leg B against 8660198 (scenes, quick; no test digests or renders): 108 common keys, 0 differ, 0 in
   zero signs only; the 48 observed doubles all compared. So min_num changes no bit on arm64, audits
   included (the scenes are audited on odd samples).
 - Benchmarks before and after (release, double, BM_Job*, 6 interleaved rounds, load1 4-9, the
@@ -7916,7 +7924,7 @@ all fixed in one commit:
   For example `BM_JobTypical/0/0` went from 32.699 to 32.778 us and `BM_JobBridgeKey/0` from
   122.125 to 122.066 us (minima). The audit's minimum runs only in audited steps.
 
-**CI at 5279a3f** (PR #19, with P6.1 merged in, 2026-12-21). One job failed, build-test macos-arm64,
+**CI at 75527e6** (PR #19, with P6.1 merged in, 2026-12-21). One job failed, build-test macos-arm64,
 in one check of P6.1's fork case (`test_block_pool.cpp`): on `BlockPool<SpinWait>` at P = 3, after the
 fork with a worker held inside fn, not every worker joined one of the 400 blocks that followed. Every
 job's bits matched the twin's and every child's checks passed.
@@ -7963,20 +7971,20 @@ straggler hold in the case. Every run's bits matched.
   plan's "within noise". After P1.2 the job is the serial step, so this wants a look then: fewer
   indirect calls per sample, or a fused P = 1 path. Row order matters most (x1.34-1.44 without it):
   until A5 emits it, a scene's strings should be added by host row.
-- *`BM_PianoScaleTwoAxisWired/230/48/1`'s +2.1-2.5%* after the carving (9256e23): cause not found;
+- *`BM_PianoScaleTwoAxisWired/230/48/1`'s +2.1-2.5%* after the carving (4c3ebbd): cause not found;
   to be measured again in the quiet session P3's threaded cost needs. Round 1's session, with
   builder 1's own binaries interleaved, measured x1.003 (minima) and x0.999 (medians); round 2's
-  A/B session x1.028 (minima; 23.808 -> 24.477 us, f53a70a against 73deb97) but its bisect session
+  A/B session x1.028 (minima; 23.808 -> 24.477 us, 3ed4992 against 17e7364) but its bisect session
   x1.000-1.004 for all seven binaries, the head's included: not reproducible across sessions. Round
-  3's A/B session (f53a70a against 3e4f6cb) x1.018 (minima; 23.921 -> 24.357 us) and x1.038
+  3's A/B session (3ed4992 against b3c8ceb) x1.018 (minima; 23.921 -> 24.357 us) and x1.038
   (medians), slower in all six rounds.
-- *`BM_DampedSubsteppedKey/84/4/3`'s +17 ns per damper commit* since 06640ca (Benchmarks, round
-  2), report-only, cause not isolated: in the quiet session, run 06640ca's A/B on the plan's full
+- *`BM_DampedSubsteppedKey/84/4/3`'s +17 ns per damper commit* since b94b6df (Benchmarks, round
+  2), report-only, cause not isolated: in the quiet session, run b94b6df's A/B on the plan's full
   list (read-tests 5.1's 23 rows), which builder 3's reduced list missed. Round 3's A/B session
   read it again: 327 -> 340 ns (x1.040 minima, x1.050 medians), slower in all six rounds.
-- *The assemblies' extractions' doubles* (3626c20, da97baa, 178a588): no Leg B could compare them,
+- *The assemblies' extractions' doubles* (c0388a5, b29b590, 0f00a98): no Leg B could compare them,
   since each base had no observer; round 2 showed them with an instrumented base (above). From
-  a977e4e on, every Leg B whose base has an assembly's observer compares its doubles. `KeyChord`'s
+  b7d6667 on, every Leg B whose base has an assembly's observer compares its doubles. `KeyChord`'s
   per-sample balance error stays visible to Leg B only through its running maximum; exposing it
   would want a core accessor or a place among the observed doubles.
 - *Six of the job path's configurations are outside T21's library, and its candidates never vary
@@ -7991,7 +7999,7 @@ straggler hold in the case. Every run's bits matched.
   one set of call buffers).
 - *D5 as a mutant of the table*: check-r1's D5 (`check-r1/dmut/D5.patch`) is the third mutant of
   code both paths call, beside M18 and M19, and the one Leg B's observed digest exists for; it is
-  not in `scripts/mutants/` (its Leg B run is round 1's evidence, `fix-r1/legb-d5-vs-a977e4e.log`).
+  not in `scripts/mutants/` (its Leg B run is round 1's evidence, `fix-r1/legb-d5-vs-b7d6667.log`).
   Neither are rounds 2 and 3's mutants of the checks (E1, E3, E7, E7b; F1, F2, F18a-c): their runs
   against the tests before and after each fix are `fix-r2/mut/` and `fix-r3/mut/`.
 - *A refused job's fallback and the staged inputs* (round 1's API observation, not a defect): when
@@ -8003,7 +8011,7 @@ straggler hold in the case. Every run's bits matched.
   free pass does no mode work; a host bank modes x (ports + 1)): unmeasured until P3.6 and P4.
 - *The M7's text grew by 251 KB* with the job path instantiated (both Audits). A size budget for the
   M7 may want the job path only where it is used, or one Audit.
-- *T21's threaded cases are smaller under AddressSanitizer* (9294cfc): the pool's cases run each
+- *T21's threaded cases are smaller under AddressSanitizer* (a11671d): the pool's cases run each
   scene in one precision, the elastic case P = 2 and the top, RealtimeSanitizer's case 24 blocks,
   and the mutants' threaded checks skip; and the pool's coverage asks for a worker in a job in half
   the threaded runs (ASan's Debug build had 21 of 23 on a loaded machine), not in every one.
@@ -8027,26 +8035,26 @@ straggler hold in the case. Every run's bits matched.
   judged, as in P3.2.
 - Renders: none (P3.3 adds no sound).
 
-### P3.4: the board's L0 units, A6's group units, the trailing output unit (ADR-0003 4.3, 4.6, 4.9; P3's plan) — merged as c859f4d (PR #27)
+### P3.4: the board's L0 units, A6's group units, the trailing output unit (ADR-0003 4.3, 4.6, 4.9; P3's plan) — merged as 050dd7b (PR #27)
 
-On `m3/p3-4`, cut from `main` at 299d4e5 and with `main` up to 33628ff merged since, P6.2 and P6.3 in it
+On `m3/p3-4`, cut from `main` at 2dfe554 and with `main` up to b70a991 merged since, P6.2 and P6.3 in it
 (the plan, `artifacts/m3/p3/P3-plan.md`, its P3.4; question 29 decided it, its question 3 how it is
 checked, its question 4 the ADR note this step carries). Tier: adversarial, at most three rounds. The
 commits, each with its details and numbers in its message:
-- 5c69d62: ADR-0003 4.3's schedule note (question 4 and follow-up B, as you approved them on 2026-12-18
+- e00b240: ADR-0003 4.3's schedule note (question 4 and follow-up B, as you approved them on 2026-12-18
   and 2026-12-19), with pointers from 2.2, 4.6, 4.8, 7.1, 9.2 and 15.4;
-- 892946d: `ModalBank`'s generic range form, a board's step in units;
-- 8c3c640: the cluster's job splits a board's passes into mode and port ranges;
-- 892738b: T21's scenes with a split board, and a large board;
-- 4bd8f0d: A6's begin, passes and commit as per-group bodies (an extraction);
-- 0a1a36c: A6's groups as units of the job;
-- f19613d: the output path on given rows (an extraction);
-- 2de0621: the trailing output unit;
-- ff0bb57: the mutants M10, M17, M20 and M21, and the job tests' scenes for paths nothing took;
-- 1ec1760: round 1's fixes (below), the assemblies' `board_ranges` among them;
-- ea2142e: round 2's fixes (below);
-- 07dfe59: round 3's fixes (below);
-- f2ca87c: const hooks and observers in round 3's name lookup, and a test's row, as CI's compilers asked;
+- 8f28dd3: `ModalBank`'s generic range form, a board's step in units;
+- 367015c: the cluster's job splits a board's passes into mode and port ranges;
+- e69e874: T21's scenes with a split board, and a large board;
+- f9fc093: A6's begin, passes and commit as per-group bodies (an extraction);
+- 7e40ba0: A6's groups as units of the job;
+- 31d6085: the output path on given rows (an extraction);
+- d0a826c: the trailing output unit;
+- 4991a28: the mutants M10, M17, M20 and M21, and the job tests' scenes for paths nothing took;
+- f9cbb60: round 1's fixes (below), the assemblies' `board_ranges` among them;
+- e8bfd25: round 2's fixes (below);
+- 170e76c: round 3's fixes (below);
+- 1889f20: const hooks and observers in round 3's name lookup, and a test's row, as CI's compilers asked;
 - this entry.
 
 **What:**
@@ -8099,18 +8107,18 @@ commits, each with its details and numbers in its message:
 
 **Level 0.** Leg A (`t21/test_t21.cpp`) steps every scene of the library through the job path in lockstep
 with today's serial step; Leg B (`scripts/level0/run.sh`) compares each commit that changes a core line
-with its parent. The serial path's own lines change in the two extractions (4bd8f0d, f19613d); 2de0621
-adds the observer's `stepped` to the three `process()` loops (nothing without an observer), and ea2142e a
+with its parent. The serial path's own lines change in the two extractions (f9fc093, 31d6085); d0a826c
+adds the observer's `stepped` to the three `process()` loops (nothing without an observer), and e8bfd25 a
 `ready()` check at the head of `KeyChord::process()`.
 
 | Check | Result |
 | --- | --- |
-| Leg B's scenes, the head's library on both cores: 8c3c640 against 5c69d62 (892946d in it), then 4bd8f0d, 0a1a36c, f19613d, 2de0621 and 1ec1760, ea2142e and 07dfe59 (the rounds' fixes) each against its parent | each 120 scene runs (30 scenes, both precisions, IEEE and flush-to-zero; from round 1's fixes on 124, 31 scenes): 0 differ, 0 in NaN bits or zero signs; 48 observed doubles' digests compared, 0 differ |
-| Leg B whole (tests, scenes, renders), b58e890 (the branch with P6.2 merged, before round 3's fixes) against `main` at a991f3b (P6.2 in it) | scenes 124, 0 differ, 48 observed doubles' digests equal; renders 17, 0 differ; tests 726 in common per precision, 695 the same and 31 different, each a test this branch extends (T21's library, with four more scenes, and what steps it; the locksteps of the jobs and the assemblies, with more scenes and keys; the binding cases; the scene digests' self-test), and one case renamed, so run.sh exits 1; the branch's 54 others pass, 6 compared by exit status alone; the base against itself 0 differences |
+| Leg B's scenes, the head's library on both cores: 367015c against e00b240 (8f28dd3 in it), then f9fc093, 7e40ba0, 31d6085, d0a826c and f9cbb60, e8bfd25 and 170e76c (the rounds' fixes) each against its parent | each 120 scene runs (30 scenes, both precisions, IEEE and flush-to-zero; from round 1's fixes on 124, 31 scenes): 0 differ, 0 in NaN bits or zero signs; 48 observed doubles' digests compared, 0 differ |
+| Leg B whole (tests, scenes, renders), 37fbab8 (the branch with P6.2 merged, before round 3's fixes) against `main` at 5e2dca7 (P6.2 in it) | scenes 124, 0 differ, 48 observed doubles' digests equal; renders 17, 0 differ; tests 726 in common per precision, 695 the same and 31 different, each a test this branch extends (T21's library, with four more scenes, and what steps it; the locksteps of the jobs and the assemblies, with more scenes and keys; the binding cases; the scene digests' self-test), and one case renamed, so run.sh exits 1; the branch's 54 others pass, 6 compared by exit status alone; the base against itself 0 differences |
 | Leg A, the serial executors (`SerialSync` and `SpinWait` at P = 1; an executor of P whose workers never come, P = 2-8), quick, 2 seeds | per precision 62 runs, 91,750 jobs (46,000 audited, 5,427 with their outputs trailing), 243,584 samples, 10,862 efforts staged, the maps redrawn 2,568 times: 0 differences, no job faulted |
 | Leg A, the test pool's threads at P = 1-8 (dev), quick | double 16 runs, float 15, every cap, every threaded run with a worker in a job: 965,237 and 671,357 units run by workers, 386 and 150 straggler holds with 0 units after one, 2,862 and 1,174 late entries: 0 differences |
 | The wired key's outputs trailing its cluster, every P (dev) | 14 runs and 24,220 jobs per precision, every job's outputs trailing: 0 differences |
-| Leg A and the job tests under ThreadSanitizer at P = 1-8 (`ci_local.sh tsan`) | at 9ad96e5: 130 tests in 32 minutes, exit 0, no warning, no report: Leg A's 248 threaded runs (every scene's cut at every P), 36,723 jobs, 985,437 units run by workers; the wired key's 28; the job and assembly tests' threaded cases: 0 differences |
+| Leg A and the job tests under ThreadSanitizer at P = 1-8 (`ci_local.sh tsan`) | at af57924: 130 tests in 32 minutes, exit 0, no warning, no report: Leg A's 248 threaded runs (every scene's cut at every P), 36,723 jobs, 985,437 units run by workers; the wired key's 28; the job and assembly tests' threaded cases: 0 differences |
 | `ModalBank`'s range form against its whole passes (`test_board_ranges.cpp`) | every partition of short banks, random ones of long banks (5 to 32 ports, 7 to 227 modes, without elements and with up to four on a port), the units in reversed and rotated order, signed zeros, subnormals, 1e39, NaN and infinite efforts, an audited step between plain ones: 2,144 runs in each precision and FP mode, 0 differences |
 | The job path on the job tests' own scenes (`test_cluster_job.cpp`: `PlanScene` whole, split and with a trailing unit, two boards split at once; the chord with and without missed solves and the eight keys at the solve cap, their board whole and split; groups that start at the last host solve or after it) | the serial step's bits, compared by T21's records after every job, through the serial executors and, but for the last, the test pool at P = 2-8 with every seeded control, where every phase kind ran exactly the units the plan gives it (the runs' phases, which a sample's passes open, within bounds) |
 | The assemblies through jobs (`test_assembly_process.cpp`: the chord, two `StringKey`s, five `BridgeKey`s, one with a host update failing inside a job; the chord's and the wired key's board whole and split; a `BridgeKey` initialized six times on one arena, each time by another spec) | the serial `process()`'s bits (records, outputs, telemetry, the observed doubles), the outputs trailing and, at a bound of 1, not; no job faulted |
@@ -8126,7 +8134,7 @@ sends runs to the driver with the same bits, which the count of the units each p
 equivalent: a range pass that does not void a layout's precomputed free pass, which no board has; the
 groups' places not cleared at a `prepare()`.
 
-**The mutants** (`scripts/mutants/run.sh`, at 9ad96e5: 16 minutes, exit 0; the table in
+**The mutants** (`scripts/mutants/run.sh`, at af57924: 16 minutes, exit 0; the table in
 `artifacts/m3/p3/p3-4/mutants.md`, gitignored). P3.4's four:
 
 | Mutant | Form | Caught (build) |
@@ -8140,21 +8148,21 @@ M1, M2, M12a and M12b were written again for the driver's steps, and six more mo
 mutant of P3.2, P3.3, P6.1 and P6.2 is caught as before and every control passes.
 
 **The sanitizers and the builds** (`scripts/ci_local.sh`, one job at a time under the shared lock, the
-machine shared with P6.2's session): tsan at 9ad96e5 (above); at 1ec1760, round 1's fixes, lint, release
+machine shared with P6.2's session): tsan at af57924 (above); at f9cbb60, round 1's fixes, lint, release
 (739 tests), rtsan (738), float (737), gcc (GCC 16, 739), embedded, python and python-float (667 passed, 2
 skipped): every job exit 0, no warning and no report. ASan with UBSan ran in CI (below) and on the rounds'
 probes.
 
-**CI** (PR #27). Its first run (b58e890) stopped at GCC 14, which took `[1]` of a copied vector in
-`test_board_ranges.cpp` for a null access; its second (9ad96e5) there again, `at()` not helping, and at
+**CI** (PR #27). Its first run (37fbab8) stopped at GCC 14, which took `[1]` of a copied vector in
+`test_board_ranges.cpp` for a null access; its second (af57924) there again, `at()` not helping, and at
 Clang 20, which warns of a `const` base class: round 3's name lookup had one for a `const` observer or
-`const` hooks. Both are fixed in f2ca87c, whose run is green (GCC 14 and Clang 18 on Linux, float, tsan at
+`const` hooks. Both are fixed in 1889f20, whose run is green (GCC 14 and Clang 18 on Linux, float, tsan at
 P = 1-4, ASan with UBSan in two shards, rtsan, the plugins with GCC 14 and under rtsan, the Cortex-M7's
 build and its `nm` check, the Python tests, lint, bench) but for its four macOS jobs, which GitHub gave no
-runner in 15 minutes. At 0f41fd0, this entry's commit, all 18 are green, two of the macOS jobs on a
+runner in 15 minutes. At 3bece8a, this entry's commit, all 18 are green, two of the macOS jobs on a
 re-run.
 
-**Tests** at f2ca87c: ctest (dev) 782/782 in 211 s (one skip by design; 52 tests more than `main`), 0
+**Tests** at 1889f20: ctest (dev) 782/782 in 211 s (one skip by design; 52 tests more than `main`), 0
 warnings; pytest 675 passed, 2 skipped. The suite's new time is T21's: with the four new scenes,
 large_bank above all, the serial executors' eight cases take 16-23 s each (13-17 s before) and the
 harness's four "driven twice" cases 38-43 s (32-36 s); the wired key's two threaded cases take 7 s each.
@@ -8162,14 +8170,14 @@ harness's four "driven twice" cases 38-43 s (32-36 s); the wired key's two threa
 **Benchmarks** (report-only, the machine not quiet: load1 3-10, P6.2's session beside; release, double, 6
 interleaved rounds, each commit against its parent, minima; each commit's message has its rows):
 - the serial step and the job path at one participant, unchanged within noise by every commit but one:
-  892946d (37 rows) and 8c3c640 (21 rows, -2.1% to +2.5%), 4bd8f0d (104 rows x0.959-1.033, geomean 1.000),
-  0a1a36c (58 rows x0.987-1.041, geomean 1.004), f19613d (10 rows x0.985-1.025), 2de0621 (46 rows
+  8f28dd3 (37 rows) and 367015c (21 rows, -2.1% to +2.5%), f9fc093 (104 rows x0.959-1.033, geomean 1.000),
+  7e40ba0 (58 rows x0.987-1.041, geomean 1.004), 31d6085 (10 rows x0.985-1.025), d0a826c (46 rows
   x0.963-1.035, geomean 0.997);
-- round 1's fixes (1ec1760, no step code but the staged efforts' check; round 3's change none): 39 rows
-  -3.9% to +4.4% in 4 rounds, the five furthest within 0.3% in 10 more; round 2's (ea2142e): 39 rows -1.7%
+- round 1's fixes (f9cbb60, no step code but the staged efforts' check; round 3's change none): 39 rows
+  -3.9% to +4.4% in 4 rounds, the five furthest within 0.3% in 10 more; round 2's (e8bfd25): 39 rows -1.7%
   to +3.4% in 4 rounds, seven of them, the furthest included, -0.3% to +1.5% in 10 more;
 - the one: `BM_JobChord/2`, ten sub-stepped keys under `SpinWait` at one participant, 1,057 -> 1,100 us a
-  block of 128 (+4.1%; medians +3.2%) with 0a1a36c: the groups' phases, a claim and a count a unit with
+  block of 128 (+4.1%; medians +3.2%) with 7e40ba0: the groups' phases, a claim and a count a unit with
   nobody to share them. Under `SerialSync` 1,048 -> 1,056 us;
 - the cost of a cut on one thread, which runs every unit: `BM_BoardBankRanges` (227 modes, 32 ports) 1,723
   ns in one range each, 1,912 in 4 x 4, 2,371 in 8 x 8; `BM_JobWiredRanges` 33.1 us unsplit, 33.8 at 2 x
@@ -8178,7 +8186,7 @@ interleaved rounds, each commit against its parent, minima; each commit's messag
   a block of 48 (`SerialSync`), 135.1 (`SpinWait`), against 138.0 and 136.8 with the outputs after each
   sample: the copies cost less there than the outputs' place between the samples.
 
-**Adversarial round 1** (a workflow of six reviewers on the branch at f4ae146, 2026-12-21: the ranges, the
+**Adversarial round 1** (a workflow of six reviewers on the branch at 8248bd8, 2026-12-21: the ranges, the
 groups, the trailing unit, memory and real time, the checks themselves, the write-up; their reviews in
 `artifacts/m3/p3/p3-4/r1/`, gitignored). *No defect in the code this step adds.* What it ran beyond this
 entry's checks:
@@ -8202,7 +8210,7 @@ Its 66 findings (19 in code, 23 in the write-up, 24 nits) all held; I checked ea
 stopped the workflow before its separate verifiers to leave the shared lock to the checks. The 19 are 16
 distinct ones: three defects of core code from before this step, two of tests, and eleven gaps in the
 checks. 34 of the reviewers' mutants had passed every check: 7 change nothing, and the other 27 are caught
-now. Fixed in one batch, 1ec1760:
+now. Fixed in one batch, f9cbb60:
 
 | Finding (code) | Fix | Shown |
 | --- | --- | --- |
@@ -8218,7 +8226,7 @@ the ADR note and this entry; hooks with half a trailing unit, and an observer wh
 refused at compile time; a capacity's limits in its docs; the real-time checks on a split board and a
 chord.
 
-**Adversarial round 2** (three reviewers on round 1's batch, 1ec1760, and a verifier, 2026-12-21: the
+**Adversarial round 2** (three reviewers on round 1's batch, f9cbb60, and a verifier, 2026-12-21: the
 core, the tests, the write-up; `artifacts/m3/p3/p3-4/r2/`, gitignored). What it ran beyond this entry's
 checks:
 - one assembly initialized again and again, its spec, board, bound, split and outputs drawn, each time
@@ -8234,7 +8242,7 @@ checks:
 
 Its 36 findings: 9 in code, 16 nits, 11 in the write-up. The verifier reproduced the nine: one defect that
 all three reviewers had found, two more, three it called nits, and one true only of the first draft of a
-fix. Fixed in one batch, ea2142e:
+fix. Fixed in one batch, e8bfd25:
 
 | Finding | Fix | Shown |
 | --- | --- | --- |
@@ -8250,7 +8258,7 @@ documented one do not compile (how far that check can see: round 3's table, belo
 the last binding's cap and refusal; an effort staged on one of the host's own rows that is gone by its
 sample is dropped too; three more cases in the tests above; sentences.
 
-**Adversarial round 3**, the last (two reviewers on round 2's batch, ea2142e, 2026-12-21: the code with
+**Adversarial round 3**, the last (two reviewers on round 2's batch, e8bfd25, 2026-12-21: the code with
 its tests, the write-up; `artifacts/m3/p3/p3-4/r3/`, gitignored). What it ran beyond this entry's checks:
 - every allocation of an `init()` made to fail in turn, for ten configurations of the three assemblies, in
   the middle of a bound run, the last arena freed, reset or gone with the assembly, under AddressSanitizer
@@ -8268,12 +8276,12 @@ shapes again and seven more; and round 2's fuzz of assemblies initialized again 
 a stand-in's description and uses it again: 774 `init()`s of a `BridgeKey`, 59 on a kept description and
 26 more that ran out of memory on one, a third of it under AddressSanitizer, no difference from a fresh
 key but the two numbers of its last design that a dropped network keeps, as documented. Fixed in one
-batch, 07dfe59:
+batch, 170e76c:
 
 | Finding | Fix | Shown |
 | --- | --- | --- |
 | `StandinBoard::drop()`, as round 2 left it, cleared the note map, which lies in the board object and which a `description()` taken before it still views: a `BridgeKey` initialized twice on one copy of its own stand-in's description, as after an `init()` that ran out of memory, returned ok and stood on segment 0 (right on `main`; nothing in the repository does it) | it forgets its views of the arena alone; `segment_of_note()` of a board not `ready()` is -1 | "a BridgeKey initialized again on its own stand-in's description stands where it stood", which now uses it twice |
-| Round 2's lookup of the optional members' names derives a class from the user's, which refused hooks and observers with a private or final virtual destructor and unions, and drew `-Wnon-virtual-dtor`, an error in CI, for an interface with virtual functions (all fine on `main`; none in the repository) | it derives from no union, no final class and none with a virtual destructor, where only a member that can be called as documented is seen; the derived class's own destructor is protected and never defined | static checks on twelve valid shapes, which do not all compile with ea2142e's core |
+| Round 2's lookup of the optional members' names derives a class from the user's, which refused hooks and observers with a private or final virtual destructor and unions, and drew `-Wnon-virtual-dtor`, an error in CI, for an interface with virtual functions (all fine on `main`; none in the repository) | it derives from no union, no final class and none with a virtual destructor, where only a member that can be called as documented is seen; the derived class's own destructor is protected and never defined | static checks on twelve valid shapes, which do not all compile with e8bfd25's core |
 | A gap in the checks: a job that knew the last host solve at the P_max-th and the next one, not at the one after | `LateTwin`'s wild schedule starts a second late key, so that its samples take six solves (in 14 of 60 seeds; the test tries 48) | the reviewer's mutant, caught |
 | A gap in the checks: an `init()` that fails after its cluster is built and leaves the assembly `ready()` | "an init() that fails leaves an assembly idle, ..." fails it at five sizes of arena, to one byte short of enough, and on a sub-stepped, damped `StringKey` too | the reviewer's mutant in each assembly, caught |
 
@@ -8284,13 +8292,13 @@ two cores or more (at 5, 7, 10, 13 and 14 the hooked spin policy never ran on th
 faked cores they pass now at 5, 7 and 8, with 2 at 5 and 8); three documented refusals and a dropped
 network's `capacity()` have a check; the phases of runs are counted over every sample, not the jobs' last.
 
-**Slips in commit messages** stay, since the branch is not rebased: 892738b's "room for the largest
-partition" (each scene has its own split's); 892946d's "the other 28" (27); 8c3c640's "two clamped" (one);
-in 1ec1760's, "at cf5fb03" (a snapshot of f4ae146 with this entry's draft, on no branch), "the 26
+**Slips in commit messages** stay, since the branch is not rebased: e69e874's "room for the largest
+partition" (each scene has its own split's); 8f28dd3's "the other 28" (27); 367015c's "two clamped" (one);
+in f9cbb60's, "at cf5fb03" (a snapshot of 8248bd8 with this entry's draft, on no branch), "the 26
 reviewers' mutants" (27, one of them caught only since round 2), "three or four elements on a port" (five
-on one) and "initialized again six times" (six `init()`s); in ea2142e's, "a refused init() leaves the
+on one) and "initialized again six times" (six `init()`s); in e8bfd25's, "a refused init() leaves the
 assembly as it was" (one refused before it builds anything) and "all fixed here" (but for ci.yml's times
-and a sentence on `Capacity`, which came with 07dfe59); in f2ca87c's, "eight files of ... shapes"
+and a sentence on `Capacity`, which came with 170e76c); in 1889f20's, "eight files of ... shapes"
 (eleven).
 
 **Open questions and what to watch:**
@@ -8307,21 +8315,21 @@ and a sentence on `Capacity`, which came with 07dfe59); in f2ca87c's, "eight fil
   would land.
 - Renders: none (P3.4 adds no sound).
 
-### P3.5: strings as units, split strings, several clusters in one job (ADR-0003 4.3's note (e), 5.2, 15.4; P3's plan) — merged as cd0c1df (PR #29)
+### P3.5: strings as units, split strings, several clusters in one job (ADR-0003 4.3's note (e), 5.2, 15.4; P3's plan) — merged as f7e2f88 (PR #29)
 
-On `m3/p3-5`, cut from `main` at c859f4d, `main` at 4edf157 merged since, P6.4 in it (the plan,
+On `m3/p3-5`, cut from `main` at 050dd7b, `main` at 47c8061 merged since, P6.4 in it (the plan,
 `artifacts/m3/p3/P3-plan.md`, its P3.5; its range kernels came first, as PR #18: the entry below). Tier:
 adversarial for the strings' forms and the scenes, at most three rounds; the API tier for a job of several
 clusters. The commits, each with its details and numbers in its message:
-- 0ac4b1e: strings as units, and a string's mode and port ranges, in a cluster's jobs;
-- cdd6cee: jobs of two kinds in one block;
-- 40e5103: `bdsm::MultiClusterJob`, and the assemblies' way into it;
-- 2c34709: T21's joint scenes, and the protocol's mutants on them;
-- 9fa6642: T21's scenes whose strings are units or split; M23 and M24;
-- 157caa4: benchmarks of the forms at P = 1 and 4;
-- 36e9bf2: tests for what mutants of my own survived, and a GCC 14 internal error kept out;
-- 4df2aa7: rounds 1 and 2 of the review, below;
-- 4c04dac: the split scenes' non-finite effort at sixteen samples, and an ordered call log in the pools'
+- 85e0c51: strings as units, and a string's mode and port ranges, in a cluster's jobs;
+- ee4f5fd: jobs of two kinds in one block;
+- 700337f: `bdsm::MultiClusterJob`, and the assemblies' way into it;
+- e922630: T21's joint scenes, and the protocol's mutants on them;
+- e90fa10: T21's scenes whose strings are units or split; M23 and M24;
+- a66b906: benchmarks of the forms at P = 1 and 4;
+- 54bd413: tests for what mutants of my own survived, and a GCC 14 internal error kept out;
+- 17d8653: rounds 1 and 2 of the review, below;
+- f8437a0: the split scenes' non-finite effort at sixteen samples, and an ordered call log in the pools'
   workgroup tests, both for ThreadSanitizer (below);
 - this entry.
 
@@ -8366,7 +8374,7 @@ that was forgotten; a joined assembly's samples go nowhere until its first `open
 
 **Level 0.** Leg A steps every scene through the job path in lockstep with the serial step, every sample's
 records and the end's state compared bit by bit; Leg B compares the serial step's digests with `main`'s. No
-difference anywhere (4df2aa7, unless another commit is named):
+difference anywhere (17d8653, unless another commit is named):
 
 | Check | Result |
 | --- | --- |
@@ -8374,10 +8382,10 @@ difference anywhere (4df2aa7, unless another commit is named):
 | Leg A, the test pool's threads, P = 1-8, every policy | per precision 20 runs; 56,100 jobs in all, 3.2 million units on workers, 505 straggler holds |
 | Leg A, the nine scenes of the strings' forms, each at every P of 1-8 | per precision 72 runs, 7,207 jobs (3,711 audited); 13.0 million units on workers |
 | Leg A, several clusters in one job: six joint scenes, each member against its own serial twin | 24 runs and 22,942 jobs on the serial executors; at every P of 1-8 on the pool 48 runs, 45,316 jobs, 34,214 of the claimed drivers' on a worker and 18,757 on the caller |
-| Leg A at full length, one seed | the nine scenes on the serial executors; the joint scenes on the pool at every P, 96 runs and 669,230 jobs (five of the scenes at 2c34709) |
-| Leg B, c859f4d against 4df2aa7: the scenes' digests | 160 scene runs, 0 differ, not in a zero's sign either; the 52 digests of observed doubles equal; the 17 reference renders equal, every output and telemetry array |
+| Leg A at full length, one seed | the nine scenes on the serial executors; the joint scenes on the pool at every P, 96 runs and 669,230 jobs (five of the scenes at e922630) |
+| Leg B, 050dd7b against 17d8653: the scenes' digests | 160 scene runs, 0 differ, not in a zero's sign either; the 52 digests of observed doubles equal; the 17 reference renders equal, every output and telemetry array |
 
-**The mutants** (`scripts/mutants/run.sh`, at 4c04dac: 22 minutes, exit 0; the table in
+**The mutants** (`scripts/mutants/run.sh`, at f8437a0: 22 minutes, exit 0; the table in
 `artifacts/m3/p3/p3-5/mutants.md`, gitignored). P3.5's two, and the protocol's five on real clusters:
 
 | Mutant | Form | Caught (build) |
@@ -8394,7 +8402,7 @@ Every mutant of P3.2 to P3.4 and of P6.1 to P6.3 is caught as before, and every 
 
 Mutants of my own, before the round: 46 of the strings' forms, the split strings, the plan and the clusters'
 job, each a changed line or two of job-only code. Seven that could be seen passed every test, and have one
-now (36e9bf2): a row's R0H stored at the plan's row after a tick renumbered the rows; a known effort left on
+now (54bd413): a row's R0H stored at the plan's row after a tick renumbered the rows; a known effort left on
 a port its string no longer has; units of a job whose Audit, order in the mix or preferred owners were
 wrong. Four change nothing the job can reach.
 
@@ -8405,7 +8413,7 @@ pools' (`CallLog` read while nothing ordered it after a parked worker's last ent
 pool's rest rule in short blocks, a case that fails now and then under ThreadSanitizer here (2 of 6 runs with
 the new option, none of 4 without, though the workers rest as often either way): their parks between two such
 blocks block so often that the three of them need 5 to 29 rests in all, and the case asks one of each. That is
-the pools' to relax. At 4c04dac, the final code, the tests that changed since, again at P = 1-8, no report:
+the pools' to relax. At f8437a0, the final code, the tests that changed since, again at P = 1-8, no report:
 the pools' workgroup tests (22 cases), the threaded fuzz of a job of several clusters, the joint scenes and
 the claim order (61 runs, 6,065 jobs), the real-time cases, and the pool's case on typical_split and
 split_ports4 with their sixteen NaN samples (32 runs, 2,164 jobs, 2.8 million units on workers). GCC 16
@@ -8413,14 +8421,14 @@ compiles every source this step changed without a warning. ASan with UBSan, Real
 configuration, GCC 14 and the Cortex-M7's build with its `nm` check ran in CI (below), ASan and UBSan also on
 the rounds' probes.
 
-**CI** (PR #29). The first whole run, at 9fa6642, stopped at GCC 14, an internal error on a test's `constexpr`
-local (36e9bf2 moves it). The runs at 36e9bf2 and at 4df2aa7 are green (GCC 14 and Clang 18 on Linux, float,
+**CI** (PR #29). The first whole run, at e90fa10, stopped at GCC 14, an internal error on a test's `constexpr`
+local (54bd413 moves it). The runs at 54bd413 and at 17d8653 are green (GCC 14 and Clang 18 on Linux, float,
 tsan at P = 1-4, ASan with UBSan in two shards, rtsan, the plugins with GCC 14 and under rtsan, the
 Cortex-M7's build and its `nm` check, the Python tests, lint, bench) but for three macOS jobs in each, which
-GitHub gave no runner in 15 minutes: the macOS build and its tests are green at 4df2aa7, its plugins at
-36e9bf2, its pools and Python tests at 2c34709.
+GitHub gave no runner in 15 minutes: the macOS build and its tests are green at 17d8653, its plugins at
+54bd413, its pools and Python tests at e922630.
 
-**Tests** at 4c04dac: ctest (dev) 872/872 in 346 s (one skip by design; 61 tests more than `main`, whose 811
+**Tests** at f8437a0: ctest (dev) 872/872 in 346 s (one skip by design; 61 tests more than `main`, whose 811
 took 209 s the same night), 0 warnings; pytest 688 passed, 2 skipped (4 more than `main`). The suite's new
 time is T21's: the nine scenes at every P 48 s, the joint scenes 66 s, the serial executors' eight cases 17-25
 s each (16-23 s before). One of the branch's full runs, on round 1's part, failed one test: the watchdog ended
@@ -8430,13 +8438,13 @@ passing run has 15.22 after the job before; the claims are seeded), and fourteen
 run. The machine had all but stopped running that thread; its swap was full (28.6 of 29.7 GB).
 
 **Benchmarks** (report-only, the machine shared: load1 3-10; release, double):
-- the job path and the serial step, unchanged within noise: 0ac4b1e against c859f4d, 12 rows in 6
-  interleaved rounds, minima -2.2% to +3.1%, none beyond the rounds' spread; 40e5103 against cdd6cee, 31 rows
+- the job path and the serial step, unchanged within noise: 85e0c51 against 050dd7b, 12 rows in 6
+  interleaved rounds, minima -2.2% to +3.1%, none beyond the rounds' spread; 700337f against ee4f5fd, 31 rows
   in 6 rounds, medians within 2.2%.  Round 1's fixes, `BM_JobBridgeKey*` and
-  `BM_JobBridgeKeyTrailing*` against 36e9bf2, 6 rounds: medians -0.7% to +2.5%. The head's
-  code (4c04dac) against c859f4d, the 29 `BM_Job*` rows both have, 6 rounds: minima -2.1% to +1.7%, medians
+  `BM_JobBridgeKeyTrailing*` against 54bd413, 6 rounds: medians -0.7% to +2.5%. The head's
+  code (f8437a0) against 050dd7b, the 29 `BM_Job*` rows both have, 6 rounds: minima -2.1% to +1.7%, medians
   -3.2% to +5.2% (`BM_JobWiredRanges/2/1`, its minimum +1.3%), geometric means +0.3% and +0.6%.
-- the strings' forms against the rows (157caa4; `BM_JobTypicalForms`, `BM_JobChordForms`,
+- the strings' forms against the rows (a66b906; `BM_JobTypicalForms`, `BM_JobChordForms`,
   `BM_JobLongStrings`; us a sample, minima of 5 repetitions):
 
 | Scene | rows, P = 1 | P = 4 | a unit per string, P = 1 | P = 4 | split, P = 1 | P = 4 |
@@ -8451,7 +8459,7 @@ run. The machine had all but stopped running that thread; its swap was full (28.
   more a sample. The forms are for strings much longer than a piano's, and where they pay is P4's to measure
   (15.4, 7.5).
 
-**Adversarial round 1** (a workflow of six reviewers on the branch at 9fa6642, 2026-12-22: the strings' forms,
+**Adversarial round 1** (a workflow of six reviewers on the branch at e90fa10, 2026-12-22: the strings' forms,
 the split strings, the job of several clusters, memory and real time, the checks themselves, the write-up;
 their reviews in `artifacts/m3/p3/p3-5/r1/`, gitignored). *No wrong bit of a job, no race, no real-time
 violation.* What it ran beyond this entry's checks:
@@ -8471,7 +8479,7 @@ violation.* What it ran beyond this entry's checks:
 Its 65 findings (25 in code, 25 in the write-up, 15 nits; several by two or three reviewers) all held; I
 checked each as I fixed it, and stopped the workflow before its separate verifiers to leave the shared lock to
 the checks. 39 mutants that had passed every check, the reviewers' and mine in the same places, are caught
-now. Fixed in one commit with round 2's, 4df2aa7:
+now. Fixed in one commit with round 2's, 17d8653:
 
 | Finding (code) | Fix | Shown |
 | --- | --- | --- |
@@ -8482,7 +8490,7 @@ now. Fixed in one commit with round 2's, 4df2aa7:
 | Known efforts staged on a cluster stepped whole were accepted and never applied | the staging calls refuse | "a job's refusals: each member's own clock, the inputs kept" |
 | ThreadSanitizer on macOS ignores the accesses of `memcpy`, `memmove` and `memset` unless told otherwise, so the local runs, the only ones at P = 5 to 8, saw no race on rows compilers copy or clear that way (since P3.2) | the option in the tsan preset, its tests and the mutants' script | a planted race of two `memcpy`s; the reviewer's mutant that keeps a split string's efforts in every mode unit of its apply: 0 reports without the option, 138 with it |
 | Gaps in the checks: a `KeyChord` joined per sample and a `BridgeKey` stepped whole; strings of one bank port, and per-bank ones of four, as units and split; a dashpot switched outside the hook; a string with one-port elements asked to split; the job's rooms and rebuilding; a trailing unit that never runs; the real-time checks on this step's phases; `typical_split`'s NaN on a string of one mode range, where no second unit could race | cases for each; the NaN on a string of two mode ranges, at sixteen samples | the 39 mutants; the reviewer's that runs the whole free pass in every mode unit, 43 to 74 reports in each of three runs on `typical_split`, none before |
-| GCC 14, CI's, and GCC 16 could not compile a test (an internal error on a `constexpr` local read in a lambda) | at namespace scope (36e9bf2) | CI's two jobs |
+| GCC 14, CI's, and GCC 16 could not compile a test (an internal error on a `constexpr` local read in a lambda) | at namespace scope (54bd413) | CI's two jobs |
 | The nightly's long tests would have passed their 150 minutes | three parts, a build each | a model from the logs, 174 to 259 minutes in one job; the first night will show |
 
 **Adversarial round 2** (two reviewers on round 1's batch, 2026-12-22: the calls; the tests, the texts and CI;
@@ -8512,12 +8520,12 @@ The nits: `add_trailing` refused a member's hooks without a trail where they are
 trails the cluster, a legal pair, but only if the cluster was listed first: taken in either order now. No
 round 3: round 2 found nothing wrong in what a job does.
 
-**Slips in commit messages** stay, since the branch is not rebased: 40e5103's list of the kinds of object
-`prepare()` refuses to share, and its "32" benchmarks (31), both corrected in 2c34709's; in 2c34709's, "80
+**Slips in commit messages** stay, since the branch is not rebased: 700337f's list of the kinds of object
+`prepare()` refuses to share, and its "32" benchmarks (31), both corrected in e922630's; in e922630's, "80
 pool runs of 517,878 jobs ... 0 differing samples" (sixteen of them, four_clusters', had failed the check that
 a worker drives a cluster, a policy the seeds never drew there; drawn since, the runs pass) and "M9 returns
-early and differs" (it leaves the job unfinished at P = 2 and crashes at P = 4); in 9fa6642's, "25 s less of
-ctest" (21 s, for that one case: the suite went from 298 s to 337 s with the commit's scenes); 4df2aa7's
+early and differs" (it leaves the job unfinished at P = 2 and crashes at P = 4); in e90fa10's, "25 s less of
+ctest" (21 s, for that one case: the suite went from 298 s to 337 s with the commit's scenes); 17d8653's
 comment on T21's times in `tests/cpp/CMakeLists.txt` ends in a mark of my drafts, filled in by the next
 commit.
 
@@ -8537,36 +8545,36 @@ commit.
   default.
 - Renders: none (P3.5 adds no sound).
 
-### P3.5's range kernels: the fused kernels' range form, below the cluster (question 4(e); P3's plan, P3.5) — merged as 86f4814 (PR #18)
+### P3.5's range kernels: the fused kernels' range form, below the cluster (question 4(e); P3's plan, P3.5) — merged as ccf96be (PR #18)
 
-Branch `m3/p3-5-kernels` from `main` at f53a70a, built by two builders in turn (the plan,
+Branch `m3/p3-5-kernels` from `main` at 3ed4992, built by two builders in turn (the plan,
 `artifacts/m3/p3/P3-plan.md`, its P3.5, "Builds: the fused kernels' range form"; question 4(e),
 decided on 2026-12-18; follow-up C, approved on 2026-12-19: these kernels come to you as their own
 PR at the start of P3.5, since they need nothing from P3.1-P3.4 and are checked against the whole
-kernels alone). The adversarial tier for the range form, at most three rounds: round 1, at 7174bd7,
+kernels alone). The adversarial tier for the range form, at most three rounds: round 1, at 07cf299,
 found three code defects and three in the write-up, fixed in one batch ("Round 1" below); round 2,
-at d7248b5, one code defect (in the tests) and two in the write-up, fixed in one batch ("Round 2"
-below); round 3, at 4198b47, two code defects (both in the tests) and two in the write-up, one of
+at dde605b, one code defect (in the tests) and two in the write-up, fixed in one batch ("Round 2"
+below); round 3, at 3bbba2a, two code defects (both in the tests) and two in the write-up, one of
 them a nit, fixed in one batch ("Round 3" below). The commits:
-- the kernels (builder 1): 80e7169 (the range form in `mode_kernels.hpp`, its tests and twins, the
-  guard), e2f149f (`BM_RangeKernels`, report only);
-- the string-level forms (builder 2): f816d43 (StringLayout's segment units, with the decisions and
-  the rows), 828f357 (ModalBank's range units and `CBString::keep_efforts`), b117363
-  (`BM_StringRanges`, report only), 27931e5 (`test_string_ranges`' partitions: every mode partition
+- the kernels (builder 1): efb26a7 (the range form in `mode_kernels.hpp`, its tests and twins, the
+  guard), 569d492 (`BM_RangeKernels`, report only);
+- the string-level forms (builder 2): 395f91c (StringLayout's segment units, with the decisions and
+  the rows), aaaa438 (ModalBank's range units and `CBString::keep_efforts`), b9bb6f0
+  (`BM_StringRanges`, report only), b71313a (`test_string_ranges`' partitions: every mode partition
   and every port partition, four of the first crossed with all of the second), and this entry;
-- round 1's fixes: 694854f (the tests: whole-kernel sums of -0 on every sum path, and lanes of -0
-  that flush-to-zero forms unfused, at the kernel level), 737c72c (`simd_guard`: scalar budgets for
-  the per-bank range units), 056973d (a pass's first unit is the one whose range holds slot 0, so an
-  empty range runs nothing; the bounds admit empty ranges; the labels glossed), 724be70 (the string
+- round 1's fixes: 678638e (the tests: whole-kernel sums of -0 on every sum path, and lanes of -0
+  that flush-to-zero forms unfused, at the kernel level), 45e9265 (`simd_guard`: scalar budgets for
+  the per-bank range units), d68c2fc (a pass's first unit is the one whose range holds slot 0, so an
+  empty range runs nothing; the bounds admit empty ranges; the labels glossed), 95550d8 (the string
   level's lanes that flush-to-zero forms unfused) and this entry's update;
-- round 2's fixes: 7c728db (the kernel tests: lanes that flush-to-zero turns -0 on every sum path,
-  fused or not, and the free pass's half of M23's witness), 8bbe50c (the string level's: the end,
-  next and free lanes that flush to -0, and both halves of the witness), 4471081 (the INVARIANTs of
+- round 2's fixes: 9a8ba5e (the kernel tests: lanes that flush-to-zero turns -0 on every sum path,
+  fused or not, and the free pass's half of M23's witness), 0bb6a0b (the string level's: the end,
+  next and free lanes that flush to -0, and both halves of the witness), 658a3b5 (the INVARIANTs of
   `modal_bank.hpp` and `string_layout.hpp` scoped to what the units accept: comments only) and
   this entry's update;
-- round 3's fixes: 59cd8b5 (the layout units on rows wider than the split string's ports), 99ada6a
-  (efforts finite as doubles and infinite in float, in steps that are not audited), c2526a7
-  (`range_args` registers each one-port arg set once), 01a275c (`string_layout.hpp`'s INVARIANT and
+- round 3's fixes: 0068c99 (the layout units on rows wider than the split string's ports), 42398b0
+  (efforts finite as doubles and infinite in float, in steps that are not audited), df2a65f
+  (`range_args` registers each one-port arg set once), c714d5e (`string_layout.hpp`'s INVARIANT and
   ENFORCED name the layouts and efforts the tests check: comments only) and this entry's update.
 
 Each commit's message has its details and numbers. Evidence is in `artifacts/m3/p3/p3-5k/`
@@ -8574,16 +8582,16 @@ Each commit's message has its details and numbers. Evidence is in `artifacts/m3/
 `mutants/`; builder 2's `logs-b2/`, `ab-b2/` (each core commit's A/B), `legb-c1/`, `legb-c2/` and
 `mutants-b2/`; round 1's `notes-check-r1.md` and `check-r1/`; its fixes' `notes-fix-r1.md`,
 `fix-r1/` (the mutants, the guard's plants, the x86-64 compile-only check, the A/B and Leg B of
-056973d) and `logs/fix-r1/`; round 2's `notes-check-r2.md` and `check-r2/` (its unfused emulation,
+d68c2fc) and `logs/fix-r1/`; round 2's `notes-check-r2.md` and `check-r2/` (its unfused emulation,
 constructions, fuzz and mutants); its fixes' `notes-fix-r2.md` and `fix-r2/` (the mutants rerun,
-the builds on every configuration, the x86-64 compile check, the logs, Leg B of 4471081); round
+the builds on every configuration, the x86-64 compile check, the logs, Leg B of 658a3b5); round
 3's `notes-check-r3.md` and `check-r3/` (its overflow scenario, stride-4 rigs, fuzz, mutants and
 the guard on x86-64); its fixes' `notes-fix-r3.md` and `fix-r3/` (the mutants against the file
 before and after each fix, the builds on every configuration, the x86-64 compile check, the logs,
-Leg B of 01a275c). The
-messages of f816d43 and 828f357 were rewritten after their checks to carry their numbers (the
+Leg B of c714d5e). The
+messages of 395f91c and aaaa438 were rewritten after their checks to carry their numbers (the
 trees unchanged), so the logs name them 142fde2 and 3ded866. Round 1's
-056973d and 724be70 were first committed as 45d6007 and d2bae94; the bounds' docs of
+d68c2fc and 95550d8 were first committed as 45d6007 and d2bae94; the bounds' docs of
 `modal_bank.hpp` and `mode_kernels.hpp` were then amended into the first (comments only:
 `docs_check.py` finds the same code) before its Leg B, and its message was rewritten after its
 checks to carry their numbers (the tree unchanged), so the logs name the two commits 45d6007 and
@@ -8591,21 +8599,21 @@ d2bae94 (`c3-*`, `c3b-*`), then 8bbc378 and 3beabb9 (`c3p-*`, `c3bp-*`, `ab-c3/`
 core source calls the range form yet: P3.5 proper's cluster units will, after P3.4. The whole
 kernels' code does not change, nor do `free_run`, `apply_run`, `free_pass` and `apply`: every A/B
 below found the whole kernels' instructions unchanged, the binaries byte-identical but for
-056973d's, where only the range units and `BM_StringRanges` differ. Builder 2's A/B head builds had
+d68c2fc's, where only the range units and `BM_StringRanges` differ. Builder 2's A/B head builds had
 kept the base's `bench_core.cpp.o` (checked out in the same second as that object was written;
 make's timestamps are whole seconds); rebuilt in round 1's fixes with the changed files touched
-after each checkout, f816d43's and 828f357's binaries are byte-identical to their bases'
+after each checkout, 395f91c's and aaaa438's binaries are byte-identical to their bases'
 (`fix-r1/ab-b2-recheck/`).
 
 **What:**
-- *The kernels' range form* (`mode_kernels.hpp`, "The range form"; 80e7169): a pass split into
+- *The kernels' range form* (`mode_kernels.hpp`, "The range form"; efb26a7): a pass split into
   mode-range units (`free_mode_range`, `apply_mode_range`, `step_mode_range`: the per-mode work over
   the slots [m0, m1), no sum) and port-range units (`free_port_range`, `apply_port_range`,
   `step_port_range`: the sums of the ports [a0, a1) over every slot, each port whole, the padding
   included), with the whole kernels' template parameters (T, P, the effort kinds, Tail, W, the
   addressing `Contig` or `Blocked`). `step_mode_range` takes no dv, so the P3 plan's mutant M24
   cannot be written with it.
-- *StringLayout's segment units* (`string_layout.hpp`, "The range form"; f816d43): a layout string's
+- *StringLayout's segment units* (`string_layout.hpp`, "The range form"; 395f91c): a layout string's
   step in a run as `segment_free_modes`, `segment_free_ports`, `segment_free_terms` (the hybrid
   terms and an engaged dashpot's: a fold unit's), `segment_apply_efforts` (the efforts row: a fold
   unit's), `segment_apply_modes` and `segment_apply_ports`. Every unit makes its pass's decision
@@ -8617,7 +8625,7 @@ after each checkout, f816d43's and 828f357's binaries are byte-identical to thei
   `step_own_modes`, with the rows, `next_free_` and the fresh byte). The fused apply's first
   port-range unit (the one holding port 0) sets the fresh byte, its one writer there; four ports
   keep their two passes, and the byte 0.
-- *ModalBank's range units* (`modal_bank.hpp`, "The range form"; 828f357): a string bank stepped per
+- *ModalBank's range units* (`modal_bank.hpp`, "The range form"; aaaa438): a string bank stepped per
   bank (an arena string, contiguous; a layout string off the runs, blocked) as `free_modes_range`,
   `free_ports_range`, `keep_efforts`, `apply_modes_range` and `apply_ports_range`, on its own modes
   with the scalar tail. The first mode-range unit of each pass (the one whose range holds mode 0)
@@ -8641,26 +8649,26 @@ IEEE subnormals and flush-to-zero, float and double, one to four ports):
 
 | Check | Result |
 | --- | --- |
-| The kernels, every partition of short strings (`test_mode_ranges`) | per type and section 26,208 mode partitions (up to 8 pieces: 128) x every port partition (1,760,992 port-range units, an empty one at every port among them; 1,932,416 checks), with a partition with empty mode ranges per variant, on padded blocks and a bank's own modes, contiguous and blocked, with and without each effort kind, non-finite efforts, two constructions of lanes of -0 whose whole-kernel sums are -0 on every sum path where the multiply-add fuses (no tail / the tail: free sums 800 / 480, two-pass end flows 480 / 320 or in float with IEEE subnormals 468 / 312, fused end flows 288 / 192, next free sums 288 / 144), and, since round 2 (7c728db), two of lanes that flush-to-zero turns -0 from a sum of two products, whose whole-kernel sums under flush-to-zero are -0 on every sum path, fused or not (free sums 420 / 240, two-pass end flows 480 / 320, fused end flows 288 / 192, next free sums 192 / 96, natively and on the unfused emulation alike; none with IEEE subnormals): 0 differences; random partitions of 37-chunk strings: 1,176, 0; the width-1 twins: 2,240 partitions, 0. Before round 2: 20,832 partitions (1,392,160 port-range units, 1,527,680 checks), and unfused no -0 sum on any path; before round 1: 15,456 partitions (671,232 port-range units), 1,176 and 1,792, with no -0 sum on three of the four paths |
-| The string-level forms, every partition (`test_string_ranges`) | per type and section 3,336 runs on three rigs (a layout segment, the same string per bank, an arena string): every mode partition (128) and every port partition (1, 2, 4, 8), four mode partitions crossed with every port partition and the others with one in turn, through a 23-step scenario (the precomputed pass and its handshake, a touch in between, audited steps, NaN and infinite efforts, an audited step with a solved effort of 1e39, a reset, efforts of 1e-50 that float rounds to zero: every decision but the whole-segment bodies that only the test of the efforts in T takes, since step 17's 1e39 runs whole because it is audited, until round 3) and a 5-step one on constructed lanes of -0, each pass's whole state compared: 93,408 checks, 0 differences (the full cross, before 27931e5: 11,520 runs, 322,560 checks, 0); random partitions of 37-chunk strings: 162 runs, 7,452 checks, 0. Since round 1 (694854f, 056973d, 724be70), with partitions with empty ranges on every rig (an empty first range before the whole range and before one range per piece, empty ranges inside and at the end, each with every port partition; empty port ranges first and last), the constructed lanes on 8 whole chunks with no padding (33 end flows of -0 on the run path, fused) and lanes that flush-to-zero forms: 4,296 runs, 106,806 checks, 0 differences; random, 321 runs, 14,766 checks, 0. Since round 2 (8bbe50c), with the lanes that flush to -0 on 8 whole chunks too, on the next free sums and on the free sums with a known effort: 5,299 runs, 109,690 checks, 0 differences; the reference's values of -0 under flush-to-zero, natively and unfused alike: 21 end flows on the run path, 84 per bank, 24 next free sums, 15 free flows and 3 padded free flows of beta made +0 (none with IEEE subnormals); random unchanged. Since round 3 (59cd8b5, 99ada6a), with a layout whose rows are wider than the split string's ports (one to three ports, capacity four: port rows of stride 4, interior rows of stride 3, a four-port string before the split one and a one-port string after it; the designed modes and the constructed lanes of -0, every mode partition) and a 31-step scenario (steps 23-28: efforts of 1e39, finite as doubles and infinite in float, in steps that are not audited, each after a reset: known, solved and beta's, positive and negative; then a reset and two steps): 6,153 runs, 169,666 checks, 0 differences; 34 end flows of -0 on the run path, fused (the wider layout's audited step adds one: an audited apply sums the own modes); in float the reference ran whole, only because it tests the efforts in T, 10 free passes (with one/two/three/four ports 0/4/4/2) and 32 applies (4/12/12/4), in double none; random, 321 runs, 19,902 checks, 0 (in float 6 and 18 such passes) |
+| The kernels, every partition of short strings (`test_mode_ranges`) | per type and section 26,208 mode partitions (up to 8 pieces: 128) x every port partition (1,760,992 port-range units, an empty one at every port among them; 1,932,416 checks), with a partition with empty mode ranges per variant, on padded blocks and a bank's own modes, contiguous and blocked, with and without each effort kind, non-finite efforts, two constructions of lanes of -0 whose whole-kernel sums are -0 on every sum path where the multiply-add fuses (no tail / the tail: free sums 800 / 480, two-pass end flows 480 / 320 or in float with IEEE subnormals 468 / 312, fused end flows 288 / 192, next free sums 288 / 144), and, since round 2 (9a8ba5e), two of lanes that flush-to-zero turns -0 from a sum of two products, whose whole-kernel sums under flush-to-zero are -0 on every sum path, fused or not (free sums 420 / 240, two-pass end flows 480 / 320, fused end flows 288 / 192, next free sums 192 / 96, natively and on the unfused emulation alike; none with IEEE subnormals): 0 differences; random partitions of 37-chunk strings: 1,176, 0; the width-1 twins: 2,240 partitions, 0. Before round 2: 20,832 partitions (1,392,160 port-range units, 1,527,680 checks), and unfused no -0 sum on any path; before round 1: 15,456 partitions (671,232 port-range units), 1,176 and 1,792, with no -0 sum on three of the four paths |
+| The string-level forms, every partition (`test_string_ranges`) | per type and section 3,336 runs on three rigs (a layout segment, the same string per bank, an arena string): every mode partition (128) and every port partition (1, 2, 4, 8), four mode partitions crossed with every port partition and the others with one in turn, through a 23-step scenario (the precomputed pass and its handshake, a touch in between, audited steps, NaN and infinite efforts, an audited step with a solved effort of 1e39, a reset, efforts of 1e-50 that float rounds to zero: every decision but the whole-segment bodies that only the test of the efforts in T takes, since step 17's 1e39 runs whole because it is audited, until round 3) and a 5-step one on constructed lanes of -0, each pass's whole state compared: 93,408 checks, 0 differences (the full cross, before b71313a: 11,520 runs, 322,560 checks, 0); random partitions of 37-chunk strings: 162 runs, 7,452 checks, 0. Since round 1 (678638e, d68c2fc, 95550d8), with partitions with empty ranges on every rig (an empty first range before the whole range and before one range per piece, empty ranges inside and at the end, each with every port partition; empty port ranges first and last), the constructed lanes on 8 whole chunks with no padding (33 end flows of -0 on the run path, fused) and lanes that flush-to-zero forms: 4,296 runs, 106,806 checks, 0 differences; random, 321 runs, 14,766 checks, 0. Since round 2 (0bb6a0b), with the lanes that flush to -0 on 8 whole chunks too, on the next free sums and on the free sums with a known effort: 5,299 runs, 109,690 checks, 0 differences; the reference's values of -0 under flush-to-zero, natively and unfused alike: 21 end flows on the run path, 84 per bank, 24 next free sums, 15 free flows and 3 padded free flows of beta made +0 (none with IEEE subnormals); random unchanged. Since round 3 (0068c99, 42398b0), with a layout whose rows are wider than the split string's ports (one to three ports, capacity four: port rows of stride 4, interior rows of stride 3, a four-port string before the split one and a one-port string after it; the designed modes and the constructed lanes of -0, every mode partition) and a 31-step scenario (steps 23-28: efforts of 1e39, finite as doubles and infinite in float, in steps that are not audited, each after a reset: known, solved and beta's, positive and negative; then a reset and two steps): 6,153 runs, 169,666 checks, 0 differences; 34 end flows of -0 on the run path, fused (the wider layout's audited step adds one: an audited apply sums the own modes); in float the reference ran whole, only because it tests the efforts in T, 10 free passes (with one/two/three/four ports 0/4/4/2) and 32 applies (4/12/12/4), in double none; random, 321 runs, 19,902 checks, 0 (in float 6 and 18 such passes) |
 | The padding's +0 (M23's witness) | kernels: 26 of 26 padded sums +0 where the own modes give -0 (NEON); string level: 10 of 10 end flows. Since round 1, lanes that flush-to-zero forms from two products, fused or not: under flush-to-zero, per type, the padded end flows +0 and the own modes' -0, 16 of 16 at the kernel level and 10 of 10 at the string level (the apply's half of M23); since round 2 also the free sums with a known effort (the free pass's half): 26 of 26 at the kernel level, 13 of 13 at the string level (beta's free flow, two to four ports); with IEEE subnormals the same sums equal and nonzero |
-| Mutants | the kernels: 12 of 12 caught; the string level: 17 of 17, M23 (a port-range unit skipping the padding: free and apply) and M24 (a fused apply's mode-range unit reading dv) among them. Round 1's (`fix-r1/mutants/`): a port-range sum plus +0.0 on each sum path, K4a-d, caught (K4a-c since 694854f, by `test_mode_ranges`: 9,216, 9,216 and 64,576-65,536 sign-only differences per type and section in its every set; K4b-d by `test_string_ranges` too); M23 in the apply's port-range units shows 321 more sign-only differences per type under flush-to-zero since 724be70 (4,850 against 4,529 with IEEE subnormals); the first unit taken as m0 == 0 in the layout's apply (E1) and in the bank's audited apply (E2), and the whole body run by the last unit (round 1's S10), caught since 056973d (822, 1,744 and 411 differences per type and section in the every set); the same in the free pass's non-finite body (E3) and every port unit setting the fresh byte (S2) survive: serially they write the same values again, a race only threads show. Round 2's (`check-r2/`; rerun in `fix-r2/mutants/`): on an arm64 build made unfused (fp.hpp's fast-FMA macros undefined: x86-64's SSE2-floor arithmetic), K4a, K4b, K4c and M23 in the free pass survived both files; since 7c728db and 8bbe50c the four K4 mutants are caught by both files and M23 in either pass by `test_string_ranges`, unfused under flush-to-zero (`test_string_ranges`, per type: K4a 354, K4b 195, K4c 1,350, K4d 1,018, M23 in the apply 339, in the free pass 188 sign-only differences) and natively (K4a 92 / 446 with IEEE subnormals / under flush-to-zero, K4b 439 / 634, K4c 2,306 / 3,656, K4d 10,010 / 11,028, M23 in the apply 4,529 / 4,868, in the free pass 952 / 1,140). Round 3's (`check-r3/`; rerun against the file before and after each fix in `fix-r3/mutants/`): a unit that indexed the layout's rows by the segment's P, not their stride (R1 `segment_free_ports`, R2 `segment_apply_ports`, R3 `segment_apply_efforts`, R4 `segment_free_terms`' port rows, R5 `apply_whole`'s, R6 `segment_free_terms`' interior rows by P - 1), survived both files; since 59cd8b5 the six are caught by the layout with wider rows (every set, per type and section: R1 23,912, R2 23,058, R3 16,366 and 6,692 sign-only, R4 23,296 in double and 22,988 in float, R5 18,473 and 18,165, R6 16,464 differences of 133,602 checks); the decisions' test of the efforts' finiteness on the doubles, not in T (F1 `free_path`, F2 the fused `apply_whole`, F3 the four-port one), survived; since 99ada6a the three are caught in float (every set per section 5,264, 10,682 and 2,002 differences of 169,666 checks; random 952, 781 and 528 of 19,902; double none, as it must). All nine natively and on the unfused emulation. The round's F6, F7 and F7b (the apply's variant from the efforts rounded to T) and C2 (`segment_free_ports` without its return on the own-modes path) are equivalent mutants (`notes-check-r3.md`) |
+| Mutants | the kernels: 12 of 12 caught; the string level: 17 of 17, M23 (a port-range unit skipping the padding: free and apply) and M24 (a fused apply's mode-range unit reading dv) among them. Round 1's (`fix-r1/mutants/`): a port-range sum plus +0.0 on each sum path, K4a-d, caught (K4a-c since 678638e, by `test_mode_ranges`: 9,216, 9,216 and 64,576-65,536 sign-only differences per type and section in its every set; K4b-d by `test_string_ranges` too); M23 in the apply's port-range units shows 321 more sign-only differences per type under flush-to-zero since 95550d8 (4,850 against 4,529 with IEEE subnormals); the first unit taken as m0 == 0 in the layout's apply (E1) and in the bank's audited apply (E2), and the whole body run by the last unit (round 1's S10), caught since d68c2fc (822, 1,744 and 411 differences per type and section in the every set); the same in the free pass's non-finite body (E3) and every port unit setting the fresh byte (S2) survive: serially they write the same values again, a race only threads show. Round 2's (`check-r2/`; rerun in `fix-r2/mutants/`): on an arm64 build made unfused (fp.hpp's fast-FMA macros undefined: x86-64's SSE2-floor arithmetic), K4a, K4b, K4c and M23 in the free pass survived both files; since 9a8ba5e and 0bb6a0b the four K4 mutants are caught by both files and M23 in either pass by `test_string_ranges`, unfused under flush-to-zero (`test_string_ranges`, per type: K4a 354, K4b 195, K4c 1,350, K4d 1,018, M23 in the apply 339, in the free pass 188 sign-only differences) and natively (K4a 92 / 446 with IEEE subnormals / under flush-to-zero, K4b 439 / 634, K4c 2,306 / 3,656, K4d 10,010 / 11,028, M23 in the apply 4,529 / 4,868, in the free pass 952 / 1,140). Round 3's (`check-r3/`; rerun against the file before and after each fix in `fix-r3/mutants/`): a unit that indexed the layout's rows by the segment's P, not their stride (R1 `segment_free_ports`, R2 `segment_apply_ports`, R3 `segment_apply_efforts`, R4 `segment_free_terms`' port rows, R5 `apply_whole`'s, R6 `segment_free_terms`' interior rows by P - 1), survived both files; since 0068c99 the six are caught by the layout with wider rows (every set, per type and section: R1 23,912, R2 23,058, R3 16,366 and 6,692 sign-only, R4 23,296 in double and 22,988 in float, R5 18,473 and 18,165, R6 16,464 differences of 133,602 checks); the decisions' test of the efforts' finiteness on the doubles, not in T (F1 `free_path`, F2 the fused `apply_whole`, F3 the four-port one), survived; since 42398b0 the three are caught in float (every set per section 5,264, 10,682 and 2,002 differences of 169,666 checks; random 952, 781 and 528 of 19,902; double none, as it must). All nine natively and on the unfused emulation. The round's F6, F7 and F7b (the apply's variant from the efforts rounded to T) and C2 (`segment_free_ports` without its return on the own-modes path) are equivalent mutants (`notes-check-r3.md`) |
 | Round 1's guard (`simd_guard`; `fix-r1/guard_plants.sh`) | native: 644 of 644 with Apple clang 21 at -O2 and -O3 and with GCC 16 at -O2. Planted at width 1 (a scalar main loop), Apple clang 21 (-O2 and -O3): `free_port_range`'s per-bank entries fail, 24 of 40 (clang's SLP pass rebuilds the other 16, their counts the native ones), `free_mode_range`'s 32 of 32 and `apply_mode_range`'s 32 of 32 (2 and 10 before the budgets); `apply_port_range`'s plant is re-vectorized whole. GCC 16 (-O2) re-vectorizes most of them; those it leaves scalar fail (per-bank: 8 of 40 of each port-range kind, 3 of 32 of each mode-range kind, and the twins of all 16 blocked ones). x86-64, compile-only (Apple clang 21 and clang 23; SSE2, and AVX2 with FMA; -O2 and -O3): the 144 per-bank range entries within their budgets, the closest 4 instructions under |
-| Round 1's empty first range (`test_string_ranges`) | the partitions with empty ranges on the code before 056973d: every set 3,975 runs, 2,566 of 105,522 checks differ per type and section (the first at the first audited step, in the partition [0, 0), [0, 64)); random set 321 runs, 2,410 of 14,766; after it: 0 |
-| Leg B, 80e7169 against f53a70a | tests: 558 in common, 0 differ in double and in float; scenes 108, 0; renders 17, 0 |
-| Leg B, f816d43 against e2f149f (22 min) | tests: 562 in common, 0 digests differ in double and in float, the base against itself 0, the 3 added tests pass in both; scenes (quick) 108, 0 differ both ways; renders 17, 0. The one entry listed as differing is `mutant_M6a_straggler`'s exit status (3 in the base, 42 here), the protocol mutant that is an expected failure, with no digest and none of the changed files in its sources: rerun four times from each tree's build it gave 3, 3, 42, 3 (base) and 3, 3, 3, 3 |
-| Leg B, 828f357 against f816d43 | tests: 565 in common; the 562 this commit leaves alone: 0 digests differ in double and in float; the two `test_string_ranges` cases it extends differ, as they must (its per-bank rigs and the step of 1e-50 add whole-step passes: 63,360 to 203,520 and 5,440 to 14,720), and M6a's exit status again; scenes 108, 0 differ; renders 17, 0 |
-| Leg B, 056973d against 737c72c (round 1) | tests: 565 in common, 563 with the same digests in double and in float, the base against itself 0; the two `test_string_ranges` cases it extends differ, as they must (its partitions with empty ranges add kernel passes to their digests: 62,736 to 68,672 and 8,384 to 13,472); both trees fail the same two entries (M6a's expected failure, the debug-only test); scenes (quick) 108, 0 differ; renders 17, 0 (23 min) |
-| Leg B, 4471081 against 8bbe50c (round 2: comments only) | tests: 565 in common, 0 digests differ in double and in float, the base against itself 0; both trees fail the same two entries (M6a's expected failure, the debug-only test); scenes (quick) 108, 0 differ; renders 17, 0 (22 min). `docs_check.py` finds the same code in both changed headers |
-| Leg B, 01a275c against c2526a7 (round 3: comments only) | tests: 565 in common, 0 digests differ in double and in float (the two range cases' digests equal: every set 86,080 kernel passes, random 14,496), the base against itself 0; both trees fail the same two entries (M6a's expected failure, the debug-only test); scenes (quick) 108, 0 differ; renders 17, 0 (23 min). `docs_check.py` finds the same code in the changed header |
-| A/B (the whole kernels' 16 benchmarks; release, double) | 80e7169: binaries byte-identical, ratios min 0.993-1.007, median 0.980-1.011; f816d43: binaries byte-identical, ratios min 0.991-1.004, median 0.972-1.028 (load 3.0-4.2); 828f357: binaries byte-identical, ratios min 0.993-1.005, median 0.983-1.028 (load 2.6-3.8). 4 interleaved rounds each, 3 repetitions of 0.3 s; the noise floor |
-| A/B, 056973d against 737c72c (round 1; the whole kernels' 16 benchmarks and `BM_StringRanges`) | the 14 objects of `libbdsm_core.a` byte-identical; in `bdsm_bench` only `BM_StringRanges`' four instantiations and the layout's `segment_apply_ports` and `segment_apply_modes` differ in their instructions. 3 interleaved rounds in one hold of the lock, 3 repetitions of 0.3 s: the 16 whole-kernel benchmarks' ratios min 0.986-1.002, median 0.959-1.047; the 22 `BM_StringRanges` min 0.994-1.011, median 0.961-1.060 (load 4.5-11.4); the noise floor. A first A/B read `bdsm_bench` byte-identical: its head build kept the base's `bench_core.cpp.o` (checked out in the same second as that object was written; make's timestamps are whole seconds). These builds touch the changed files two seconds after each checkout; builder 2's A/B binaries, rebuilt so, are byte-identical (`fix-r1/ab-b2-recheck/`) |
+| Round 1's empty first range (`test_string_ranges`) | the partitions with empty ranges on the code before d68c2fc: every set 3,975 runs, 2,566 of 105,522 checks differ per type and section (the first at the first audited step, in the partition [0, 0), [0, 64)); random set 321 runs, 2,410 of 14,766; after it: 0 |
+| Leg B, efb26a7 against 3ed4992 | tests: 558 in common, 0 differ in double and in float; scenes 108, 0; renders 17, 0 |
+| Leg B, 395f91c against 569d492 (22 min) | tests: 562 in common, 0 digests differ in double and in float, the base against itself 0, the 3 added tests pass in both; scenes (quick) 108, 0 differ both ways; renders 17, 0. The one entry listed as differing is `mutant_M6a_straggler`'s exit status (3 in the base, 42 here), the protocol mutant that is an expected failure, with no digest and none of the changed files in its sources: rerun four times from each tree's build it gave 3, 3, 42, 3 (base) and 3, 3, 3, 3 |
+| Leg B, aaaa438 against 395f91c | tests: 565 in common; the 562 this commit leaves alone: 0 digests differ in double and in float; the two `test_string_ranges` cases it extends differ, as they must (its per-bank rigs and the step of 1e-50 add whole-step passes: 63,360 to 203,520 and 5,440 to 14,720), and M6a's exit status again; scenes 108, 0 differ; renders 17, 0 |
+| Leg B, d68c2fc against 45e9265 (round 1) | tests: 565 in common, 563 with the same digests in double and in float, the base against itself 0; the two `test_string_ranges` cases it extends differ, as they must (its partitions with empty ranges add kernel passes to their digests: 62,736 to 68,672 and 8,384 to 13,472); both trees fail the same two entries (M6a's expected failure, the debug-only test); scenes (quick) 108, 0 differ; renders 17, 0 (23 min) |
+| Leg B, 658a3b5 against 0bb6a0b (round 2: comments only) | tests: 565 in common, 0 digests differ in double and in float, the base against itself 0; both trees fail the same two entries (M6a's expected failure, the debug-only test); scenes (quick) 108, 0 differ; renders 17, 0 (22 min). `docs_check.py` finds the same code in both changed headers |
+| Leg B, c714d5e against df2a65f (round 3: comments only) | tests: 565 in common, 0 digests differ in double and in float (the two range cases' digests equal: every set 86,080 kernel passes, random 14,496), the base against itself 0; both trees fail the same two entries (M6a's expected failure, the debug-only test); scenes (quick) 108, 0 differ; renders 17, 0 (23 min). `docs_check.py` finds the same code in the changed header |
+| A/B (the whole kernels' 16 benchmarks; release, double) | efb26a7: binaries byte-identical, ratios min 0.993-1.007, median 0.980-1.011; 395f91c: binaries byte-identical, ratios min 0.991-1.004, median 0.972-1.028 (load 3.0-4.2); aaaa438: binaries byte-identical, ratios min 0.993-1.005, median 0.983-1.028 (load 2.6-3.8). 4 interleaved rounds each, 3 repetitions of 0.3 s; the noise floor |
+| A/B, d68c2fc against 45e9265 (round 1; the whole kernels' 16 benchmarks and `BM_StringRanges`) | the 14 objects of `libbdsm_core.a` byte-identical; in `bdsm_bench` only `BM_StringRanges`' four instantiations and the layout's `segment_apply_ports` and `segment_apply_modes` differ in their instructions. 3 interleaved rounds in one hold of the lock, 3 repetitions of 0.3 s: the 16 whole-kernel benchmarks' ratios min 0.986-1.002, median 0.959-1.047; the 22 `BM_StringRanges` min 0.994-1.011, median 0.961-1.060 (load 4.5-11.4); the noise floor. A first A/B read `bdsm_bench` byte-identical: its head build kept the base's `bench_core.cpp.o` (checked out in the same second as that object was written; make's timestamps are whole seconds). These builds touch the changed files two seconds after each checkout; builder 2's A/B binaries, rebuilt so, are byte-identical (`fix-r1/ab-b2-recheck/`) |
 
 **Tests:** before each commit, the dev preset's ctest (567 tests: 566 passed, 1 skipped, the
 debug-only test) and `uv run pytest` (612 passed, 2 skipped). On this tree's code,
 `scripts/ci_local.sh`, each job under the shared lock: gcc (GCC 16, `-Werror`): 567 tests, all
 passed (it first stopped on `BM_StringRanges`' one-port instantiation, `-Warray-bounds` in
-`ModalBank::free_ports_range`, fixed by the rows' unsigned indices in 828f357); release (`-Werror`):
+`ModalBank::free_ports_range`, fixed by the rows' unsigned indices in aaaa438); release (`-Werror`):
 567, all passed; float: 565, all passed; asan (ASan and UBSan, Debug): 564, all passed; embedded:
 the three firmware ELFs build, and the nm check finds no pthread, `std::thread`, atomic wait or
 64-bit atomic in any; lint: clang-format clean, clang-tidy warnings only (Homebrew LLVM's
@@ -8678,7 +8686,7 @@ build and 101 s under ASan and UBSan; `test_mode_ranges` 0.6 s and 36 s. Round 2
 each commit the same (ctest 567: 566 passed, 1 skipped; pytest 612 passed, 2 skipped); both range
 tests pass natively (Apple clang 21), on the unfused emulation, with GCC 16 fused and unfused and on
 the scalar backend, and compile clean for x86-64 (SSE2, and AVX2 with FMA; `-Werror`); on the final
-code `scripts/ci_local.sh`, in one hold of the lock after 4471081's Leg B: gcc (GCC 16, `-Werror`)
+code `scripts/ci_local.sh`, in one hold of the lock after 658a3b5's Leg B: gcc (GCC 16, `-Werror`)
 567 tests, release (`-Werror`) 567, float 565 and asan (ASan and UBSan, Debug) 564, all passed;
 lint: clang-format clean, clang-tidy's same 242 warnings as in round 1's run, check by check (it
 reads the core, whose code round 2 does not change); embedded not rerun (round 2 changes two core
@@ -8687,7 +8695,7 @@ and UBSan (its three cases 74, 30 and 0.1 s, at a load of 6-11); `test_mode_rang
 Round 3's fixes: before each commit the same (ctest 567: 566 passed, 1 skipped; pytest 612 passed, 2
 skipped); `test_string_ranges` passes natively (Apple clang 21), on the unfused emulation, with GCC
 16 fused and unfused and on the scalar backend, and compiles clean for x86-64 (SSE2, and AVX2 with
-FMA; `-Werror`); on the final code `scripts/ci_local.sh`, in one hold of the lock (01a275c's Leg
+FMA; `-Werror`); on the final code `scripts/ci_local.sh`, in one hold of the lock (c714d5e's Leg
 B in another): gcc (GCC 16, `-Werror`) 567 tests, release (`-Werror`) 567, float 565 and asan (ASan and
 UBSan, Debug) 564, all passed; lint: clang-format clean, clang-tidy's same 242 warnings as in rounds
 1 and 2, file by file and check by check; embedded not rerun (round 3 changes one core header's
@@ -8697,7 +8705,7 @@ comments only). `test_string_ranges` now takes 2.5 s in the dev build and 157 s 
 **Benchmarks** (report only; release, double, Apple clang 21, M2 Pro, the machine shared with P3.3's
 workflow; the split run one unit after another on one core, against the whole step): the whole
 step's time and each split's ratio to it (min real time over 3 repetitions of 0.2 s, the one-port
-rows over 6: until round 3's c2526a7 `range_args` registered each one-port arg set twice, under one
+rows over 6: until round 3's df2a65f `range_args` registered each one-port arg set twice, under one
 name, so `logs-b2/bench-ranges.json` holds 6 runs of each; load 4.0-6.6); every port in one unit ;
 one unit per port:
 
@@ -8742,7 +8750,7 @@ tail.
   segment's padded length, a bank's `modes()`), or ports that a port partition leaves out, go
   unstepped. P3.5 proper's job plan must refuse all of these when it is built, with a string bank
   that has one-port elements, sleep enabled or more than four ports, and a sub-stepped string.
-  Empty ranges, mode or port, are allowed since round 1 (056973d): they do nothing, wherever they
+  Empty ranges, mode or port, are allowed since round 1 (d68c2fc): they do nothing, wherever they
   lie, and a pass's first unit is the one whose range holds slot 0.
 - *The API beyond the plan's list, for code review* (the plan settles names there): the string-wide
   helpers a fold unit calls (`StringLayout::segment_free_terms`, `segment_apply_efforts`;
@@ -8764,16 +8772,16 @@ tail.
   or under flush-to-zero); under flush-to-zero, though, two products whose exact sum is a negative
   subnormal form a lane of -0 fused or not. Lanes built so show the padding's +0 on any target,
   x86-64's SSE2 floor included, under flush-to-zero only, in both halves of M23: the apply's
-  port-range units by the end flows (`check_flushed_lanes` in `test_mode_ranges`, 694854f;
-  `Config::flushed_lanes` in `test_string_ranges`, 724be70), the free pass's by the free sums with a
-  known effort (`check_flushed_lanes`' free sums, 7c728db; beta's free flow on
-  `Config::flushed_known`, 8bbe50c). Before round 2 only the end flows were built so, and M23 in the
+  port-range units by the end flows (`check_flushed_lanes` in `test_mode_ranges`, 678638e;
+  `Config::flushed_lanes` in `test_string_ranges`, 95550d8), the free pass's by the free sums with a
+  known effort (`check_flushed_lanes`' free sums, 9a8ba5e; beta's free flow on
+  `Config::flushed_known`, 0bb6a0b). Before round 2 only the end flows were built so, and M23 in the
   free pass survived unfused. With IEEE subnormals and no fast FMA no lane of -0 forms (and no sum
   is -0, so a lost -0 cannot occur there), and with one port, where a string has no known effort, a
   free unit that skipped the padding gives the run's bits.
 - *x86-64 was compile-checked only* (SSE2 and AVX2+FMA, `-Werror`): CI's Linux jobs are the first to
   run `test_string_ranges` and `test_mode_ranges` there, and their `_avx2` builds. The same for the
-  guard's scalar budgets of round 1 (737c72c): checked here natively with Apple clang 21 (-O2, -O3)
+  guard's scalar budgets of round 1 (45e9265): checked here natively with Apple clang 21 (-O2, -O3)
   and GCC 16 (-O2), and on x86-64 objects built here with Apple clang 21 and clang 23 (the closest
   entry 4 instructions under its budget); CI's compilers (macOS 15's Apple clang, clang 18 and 20,
   GCC 14) run them first.
@@ -8813,48 +8821,48 @@ tail.
   when they run one after another; a split pays only when its units run on several participants,
   which P3.5 proper's cluster units measure.
 
-**Round 1** (adversarial, at 7174bd7, 2026-12-20; `notes-check-r1.md`, `check-r1/`): three code
+**Round 1** (adversarial, at 07cf299, 2026-12-20; `notes-check-r1.md`, `check-r1/`): three code
 defects and three in the write-up, fixed in one batch, a failing test first for each code defect
 (`notes-fix-r1.md`, `fix-r1/`, `logs/fix-r1/`):
 - *An empty first mode range made two units "first"* (code): the first unit was tested as m0 == 0,
   while every documented bound admits [0, 0) (builder 1's `range_bounds` gives one first when a
   string has fewer chunks than ranges), so in {[0, 0), [0, L), [L, slots)} the audited apply ran
   twice (12-19 of 26 checks differed in round 1's scenario), and the fused non-finite apply too.
-  Fixed in 056973d: the first unit is the one whose range holds slot 0 (m0 = 0 < m1), the fresh
+  Fixed in d68c2fc: the first unit is the one whose range holds slot 0 (m0 = 0 < m1), the fresh
   byte's writer the port-range unit holding port 0 (a0 = 0 < a1); an empty range, mode or port,
   does nothing wherever it lies, as the three headers' bounds now say. The new partitions with
   empty ranges failed on the code before it (2,566 of 105,522 checks per type and section; 2,410 of
   14,766 in the random set) and pass after it.
 - *Three of the four sum paths never gave a whole-kernel -0 in the tests* (code): a port-range unit
   that added +0.0 to its next free sums, its fused end flows or its sums with no tail passed both
-  test files (K4a, K4b, K4c). Fixed in 694854f: a second construction of lanes of -0 (q = +0,
+  test files (K4a, K4b, K4c). Fixed in 678638e: a second construction of lanes of -0 (q = +0,
   v = +tiny, ndk = -1/2, ncq = -0, x = -1) beside the first, on padded segments with and without
   padding and on banks with and without the tail; every sum path's whole-kernel sums of -0 counted,
   and required where the multiply-add fuses; at the string level the constructed lanes on 8 whole
   chunks with no padding. K4a-c are caught.
 - *`simd_guard` passed a scalar main loop in the per-bank port-range units* (code): their entries
-  had no scalar budget. Fixed in 737c72c: `tail_sums_budget` on the per-bank port-range entries and
+  had no scalar budget. Fixed in 45e9265: `tail_sums_budget` on the per-bank port-range entries and
   `tail_modes_budget` on the per-bank mode-range ones, whose plants at width 1 passed as well
   (`free_mode_range` 30 of 32 per-bank entries, `apply_mode_range` 22 of 32); the plants now fail
   (the table above).
 - *"Without fast FMA no lane of -0 forms"* (write-up): false under flush-to-zero, where two products
   whose exact sum is a negative subnormal give -0, fused or not. Corrected in this entry, in
   `test_string_ranges.cpp` and in builder 2's notes; such lanes are built at the kernel level
-  (694854f) and the string level (724be70), so M23 in the apply shows under flush-to-zero on every
+  (678638e) and the string level (95550d8), so M23 in the apply shows under flush-to-zero on every
   target (in the free pass only since round 2: below).
 - *Coverage claims beyond the tests* (write-up): `simd_guard.cpp`'s "fails both" and "their minima
-  guard them" (737c72c), and the range form's ENFORCED lines on "signed zeros included", which now
-  name what checks the zero signs (694854f, 056973d).
+  guard them" (45e9265), and the range form's ENFORCED lines on "signed zeros included", which now
+  name what checks the zero signs (678638e, d68c2fc).
 - *Plan labels unglossed in the core docs* (write-up): `mode_kernels.hpp`'s "L0" and
-  `string_layout.hpp`'s "P3's question 4(e)", glossed in 056973d.
+  `string_layout.hpp`'s "P3's question 4(e)", glossed in d68c2fc.
 - The batch's checks: before each commit (ctest 567: 566 passed, 1 skipped; pytest 612 passed, 2
-  skipped); 056973d's Leg B and A/B (the table); on the final code, `scripts/ci_local.sh`: gcc (GCC
+  skipped); d68c2fc's Leg B and A/B (the table); on the final code, `scripts/ci_local.sh`: gcc (GCC
   16, `-Werror`) 567 tests, release (`-Werror`) 567, float 565 and asan (ASan and UBSan, Debug) 564,
   all passed; embedded: the three firmware ELFs build, and the nm check finds no pthread,
   `std::thread`, atomic wait or 64-bit atomic in any; lint: clang-format clean, clang-tidy warnings
   only, none on round 1's lines.
 
-**Round 2** (adversarial, at d7248b5, 2026-12-20; `notes-check-r2.md`, `check-r2/`): one code
+**Round 2** (adversarial, at dde605b, 2026-12-20; `notes-check-r2.md`, `check-r2/`): one code
 defect (in the tests) and two in the write-up, fixed in one batch, the code defect's tests failing
 on its mutants first (`notes-fix-r2.md`, `fix-r2/`):
 - *Without fast FMA the tests checked no -0 on three sum paths and missed M23 in the free pass*
@@ -8864,7 +8872,7 @@ on its mutants first (`notes-fix-r2.md`, `fix-r2/`):
   1's lanes that flush to -0 reached only the end flows of a padded segment's own modes, so K4a,
   K4b, K4c and M23 in the free pass survived both files there, in both sections: the arithmetic of
   x86-64's SSE2 floor (CI's linux-clang, linux-gcc, float and sanitizer jobs) and of clang's AVX2
-  builds on Linux. Fixed in 7c728db and 8bbe50c: at the kernel level two constructions whose lanes
+  builds on Linux. Fixed in 9a8ba5e and 0bb6a0b: at the kernel level two constructions whose lanes
   flush-to-zero turns -0 from a sum of two exact normal products, fused or not (`flushed_end`,
   `flushed_free`), their whole-kernel sums of -0 counted per sum path and required under
   flush-to-zero on every target, and `check_flushed_lanes`' free sums with a known effort; at the
@@ -8884,10 +8892,10 @@ on its mutants first (`notes-fix-r2.md`, `fix-r2/`):
 - *Contract statements that claimed more or less than the code* (write-up): `modal_bank.hpp`'s
   INVARIANT claimed the units' bits for every one- to four-port bank; it now names the banks the
   units accept (no one-port element, sleep disabled, awake) and partitions on the kernels' chunks,
-  and `string_layout.hpp`'s, which claimed any partition, partitions on whole blocks (4471081,
+  and `string_layout.hpp`'s, which claimed any partition, partitions on whole blocks (658a3b5,
   comments only: `docs_check.py` finds the same code). The open question above now says what an
   off-chunk range does on each form. A comment with the claim and the method above each of the
-  seven range test cases (`docs/CODE-DOCS.md`, section 6), in 7c728db and 8bbe50c.
+  seven range test cases (`docs/CODE-DOCS.md`, section 6), in 9a8ba5e and 0bb6a0b.
 - The round's other checks found nothing more: a fuzz of random scenarios, partitions, unit orders
   and paths (17,760 steps and 35,520 checks per type and section, on NEON, the scalar backend, the
   emulation and GCC 16: 0 differences), its own mutants (another tree for the next sums, a free flow
@@ -8897,10 +8905,10 @@ on its mutants first (`notes-fix-r2.md`, `fix-r2/`):
 - The batch's checks: before each commit ctest (dev; 567: 566 passed, 1 skipped) and pytest (612
   passed, 2 skipped); the two range tests natively, on the unfused emulation, with GCC 16 fused and
   unfused and on the scalar backend, and compiled for x86-64 at SSE2 and at AVX2 with FMA
-  (`-Werror`); 4471081's Leg B (the table); on the final code `scripts/ci_local.sh`'s gcc, release,
+  (`-Werror`); 658a3b5's Leg B (the table); on the final code `scripts/ci_local.sh`'s gcc, release,
   float, asan and lint jobs, all passed (the tests paragraph).
 
-**Round 3** (adversarial, at 4198b47, 2026-12-20; `notes-check-r3.md`, `check-r3/`): two code
+**Round 3** (adversarial, at 3bbba2a, 2026-12-20; `notes-check-r3.md`, `check-r3/`): two code
 defects, both in the tests, and two in the write-up, one of them a nit, fixed in one batch, each
 code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
 - *No rig had port rows wider than the split string's ports* (code: tests). Every layout in
@@ -8908,7 +8916,7 @@ code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
   1), while real layouts are wider (`Capacity::ports` defaults to `kMaxPorts`; T21's damped strings
   put two-port strings beside three-port ones). Six mutants that index the rows by the segment's P
   passed (R1-R6, the Mutants row); in a real scene such a unit would read and write another
-  segment's rows. Fixed in 59cd8b5: `Form::layout_wide`, the split string (one to three ports) in a
+  segment's rows. Fixed in 0068c99: `Form::layout_wide`, the split string (one to three ports) in a
   layout of capacity four between a four-port string and a one-port one, with the designed modes and
   the constructed lanes of -0, every mode partition; the snapshot takes each string's own ports. The
   stride-P rigs stay (a row written past P lands in the next segment's there).
@@ -8918,7 +8926,7 @@ code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
   too. So decisions that tested the doubles passed (F1-F3, the Mutants row); such a unit runs the
   split kernels with an infinite effort over the padding, which keeps the NaN through
   `ModalBank::clear()`, so the string's flows stay NaN after a reset (`check-r3/logs/r3_persist.*`).
-  Fixed in 99ada6a: steps 23-28 (the Level 0 row), each after a reset; the reference's whole passes
+  Fixed in 42398b0: steps 23-28 (the Level 0 row), each after a reset; the reference's whole passes
   that only the test in T takes counted per port count, required in float (free passes with two to
   four ports, applies with one to four) and absent in double.
 - *Coverage claims the two gaps made untrue* (write-up): `test_string_ranges.cpp`'s header ("and,
@@ -8927,13 +8935,13 @@ code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
   infinite efforts only), this entry's Level 0 row ("every decision: ... 1e39 efforts"),
   `string_layout.hpp`'s INVARIANT and ENFORCED (the units' bits for a segment of any layout,
   credited to a file whose rows were all P wide) and the rig comment ("the row stride is P"), which
-  gave the choice without its limit. Corrected with the fixes (59cd8b5, 99ada6a, 01a275c and this
+  gave the choice without its limit. Corrected with the fixes (0068c99, 42398b0, c714d5e and this
   entry): each names the steps where only the test in T decides (23-28, step 17 whole because it is
   audited) and the rig whose rows are wider than the ports.
 - *`BM_StringRanges` and `BM_RangeKernels` registered every one-port arg set twice* (write-up, a
   nit): `range_args` looped Q over {1, P}, which is {1, 1} with one port, so the 16 one-port names
   ran twice (6 runs each in `logs-b2/bench-ranges.json`) and their rows in the table above are
-  minima over 6 runs, not 3. Fixed in c2526a7: Q = P is registered only with two or more ports (100
+  minima over 6 runs, not 3. Fixed in df2a65f: Q = P is registered only with two or more ports (100
   range benchmarks, from 116 with 16 doubled); the benchmark paragraph says so. The table's numbers
   are otherwise right (the round recomputed them from the JSON).
 - The round's other checks found nothing more: its overflow scenario and the whole file at
@@ -8942,7 +8950,7 @@ code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
   steps and 355,200 checks per type and section, 0 differences); the guard compiled for x86-64
   (Apple clang 21; SSE2 and AVX2 with FMA; -O2 and -O3): all 228 range entries within their minima
   and budgets (its note on the twins at AVX2 is an open point below); the benchmark table against
-  its JSON; every core hunk since f53a70a an addition or a comment, with no other core caller of the
+  its JSON; every core hunk since 3ed4992 an addition or a comment, with no other core caller of the
   range form; the new core docs true to the code. Its equivalent mutants: F6, F7 and F7b (an effort
   term with efforts that round to +-0 can only turn an increment of -0 into +0, which occurs only
   with v = +0, so v+ is +0 either way) and C2 (with a non-finite known effort every own-mode sum is
@@ -8952,7 +8960,7 @@ code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
   unfused and on the scalar backend, and compiled for x86-64 at SSE2 and at AVX2 with FMA
   (`-Werror`); round 3's nine mutants against the file before and after each fix, natively, and
   against the final file on the unfused emulation; `bdsm_bench`'s list of range benchmarks before and
-  after c2526a7; 01a275c's Leg B (the table); on the final code `scripts/ci_local.sh`'s gcc,
+  after df2a65f; c714d5e's Leg B (the table); on the final code `scripts/ci_local.sh`'s gcc,
   release, float, asan and lint jobs, all passed (the tests paragraph).
 
 Renders: none (the range form adds no sound).
@@ -8981,7 +8989,7 @@ with the code, one check. No line of the core or the pools changes.
   commit for them, as the "before" of the modes' anchors, and this night is the quiet machine it wants. Beside a load of 25: 12.4 and 16.6 ns
   a mode; 0.14 and 2.4 ms for the bank, 0.14 and 2.8 ms for the bridge (227 modes to 1.5 kHz, and 3433 to 0.45 fs).
 
-**The check**, one reviewer before the night (fc87a9a): the session went on after no failure, lacked four of the second pair's 23 entries, and
+**The check**, one reviewer before the night (68c497e): the session went on after no failure, lacked four of the second pair's 23 entries, and
 its tables gave numbers without their range, load and clock. All mended, and tried on programs that pretend and fail.
 
 **The dry run** (2026-12-23, every part ended well): one round of everything took 13 minutes beside a load of 21 to 31, from which the session's
@@ -8991,21 +8999,21 @@ length is about 177 minutes, and an hour more for S1's claiming.
 - Numbers that change ADR-0003's sections 3 or 10 come to you as a question.
 - Renders: none.
 
-### P3.6: the exit: every scene at every P under every policy, T4 and the configuration fuzz on threads, the threaded runner (ADR-0003 7.3-7.5, 9.1; P3's plan) — merged as 38d15c4 (PR #34)
+### P3.6: the exit: every scene at every P under every policy, T4 and the configuration fuzz on threads, the threaded runner (ADR-0003 7.3-7.5, 9.1; P3's plan) — merged as ec0a184 (PR #34)
 
 P3's last sub-step (`artifacts/m3/p3/P3-plan.md`, its P3.6), cut from P3.5's branch while its CI ran, `main` at
-bebaa7c and P6.5's branch at 0047d01 (PR #33) merged since. Tier: the exit check, one full run. Nothing in the core
+3d55dba and P6.5's branch at 98e8afb (PR #33) merged since. Tier: the exit check, one full run. Nothing in the core
 changes. The commits, each with its details in its message:
-- 6519936: T21's policies, its calls' buffers, two scenes and the exit's matrix;
-- 380d8a1: T4 under threads;
-- a1fdf3a: the configuration fuzz with its hosts in jobs on threads;
-- 1f3f78e, 48e996b, 1303371: the threaded runner, and the piano proxy in `bdsm_bench`;
-- a7dc0e7, 8eb1702: the nightly in six jobs, ASan's in three, and the times they take;
-- de00867: a bound cluster's `prepare()` shown to quiesce first;
-- 5b5168f: what a check of these tests found, below;
-- 13701a5: Leg B against a base from before P3;
-- 6f89d1e: two split banks in one plan, on any standard library's draws;
-- 4f1d011: a shadowed name in the pools' workgroup test, which GCC on a Mac refused;
+- be9d922: T21's policies, its calls' buffers, two scenes and the exit's matrix;
+- 23d62ea: T4 under threads;
+- 773eba3: the configuration fuzz with its hosts in jobs on threads;
+- bc378a4, 89a3675, f431436: the threaded runner, and the piano proxy in `bdsm_bench`;
+- 2856c5d, b71e7c5: the nightly in six jobs, ASan's in three, and the times they take;
+- 57be018: a bound cluster's `prepare()` shown to quiesce first;
+- 0ce7807: what a check of these tests found, below;
+- 04f4051: Leg B against a base from before P3;
+- db3d65d: two split banks in one plan, on any standard library's draws;
+- 92d2e81: a shadowed name in the pools' workgroup test, which GCC on a Mac refused;
 - this entry.
 
 **What:**
@@ -9039,8 +9047,8 @@ changes. The commits, each with its details in its message:
   234 contacts at rest), `BM_ProxyChord/8/0`, `/8/1` and `/88/0` (the ff chord's contact samples, `/1` during a
   pedal release).
 
-**Level 0, the exit** (ADR-0003 9.1). No difference anywhere, signed zeros included (the first three at 5b5168f,
-Leg B at 13701a5, ThreadSanitizer at de00867; the core is the same at all of them):
+**Level 0, the exit** (ADR-0003 9.1). No difference anywhere, signed zeros included (the first three at 0ce7807,
+Leg B at 04f4051, ThreadSanitizer at 57be018; the core is the same at all of them):
 
 | Check | Result |
 | --- | --- |
@@ -9048,7 +9056,7 @@ Leg B at 13701a5, ThreadSanitizer at de00867; the core is the same at all of the
 | T4's random scenes on threads | 100 scenes, 25 of them with sub-stepped keys: 64,710 jobs (32,642 audited), 1.0 million units on workers |
 | The configuration fuzz on threads | 100 sequences, 9,000 calls, 16,504 jobs, 220 bindings, 205 plans built again on a bound host, 22 of its `prepare()` calls with a worker still in the last job; 20,000 more with one worker: 3.8 million jobs, 39,216 plans built again, 1,504 such calls |
 | ThreadSanitizer at P = 1-8 (`scripts/ci_local.sh tsan`) | 178 tests pass and 4 are not for this build, no report but the planted races' (46 minutes); T21's pool cases 336 runs, 44,040 jobs, 5.7 million units on workers. The two tests that changed since, again at P = 2-8: no report |
-| Leg B against 4def224, `main` before P3.1 | the 42 scenes in double and float, IEEE and flush-to-zero, 168 runs: none differs, not in a zero's sign either; the 17 reference renders equal, every output and telemetry array |
+| Leg B against f08395f, `main` before P3.1 | the 42 scenes in double and float, IEEE and flush-to-zero, 168 runs: none differs, not in a zero's sign either; the 17 reference renders equal, every output and telemetry array |
 | The nightly's long tests at full length, in CI on the branch (below) | every one passes |
 
 **The paths** (`tests/cpp/t21/test_t21.cpp`'s header lists them). T4's random scenes take five of the job's paths that
@@ -9059,7 +9067,7 @@ with the smaller tests the header names, for a reason each: a host solve that fa
 unprepared sample, need a scene made to fail, which would stop a lockstep; a string of one bank port, or of four
 stepped per bank, is no string of a piano. This settles what P3.3's and P3.4's entries left to P3.6.
 
-**The mutants** (`scripts/mutants/run.sh` at de00867, 24 minutes, exit 0; the whole table, P6's W mutants in it, in
+**The mutants** (`scripts/mutants/run.sh` at 57be018, 24 minutes, exit 0; the whole table, P6's W mutants in it, in
 `artifacts/m3/p3/p3-6/mutants.md`, gitignored). Every one is caught where the plan expects, and every control
 passes. ThreadSanitizer's catches are under `SpinWait` unless another policy is named; "with delays" is the hooked
 spin policy, which stops threads inside units at seeded points and adds no synchronization.
@@ -9082,7 +9090,7 @@ spin policy, which stops threads inside units at seeded points and adds no synch
 | M13 | a staged input added a sample late | Leg A at P = 1 |
 | M14 | a barrier that counts participants instead of units | the watchdog, every worker dropped |
 | M15, M16, M17 | a row's, the audit's and a port's chain folded in another fixed order | Leg A at P = 1 |
-| M18, M19 | a fused multiply-add split, in code the serial step and the job share | Leg B's scene digests alone: 164 and 36 of 168 runs differ (at de00867); Leg A passes them, as it must |
+| M18, M19 | a fused multiply-add split, in code the serial step and the job share | Leg B's scene digests alone: 164 and 36 of 168 runs differ (at 57be018); Leg A passes them, as it must |
 | M20 | a port range starts before the mode ranges are complete | TSan; Leg A with delays |
 | M21 | the trailing outputs read the live board | Leg A at P = 1; TSan |
 | M22a, M22b | the claim order's two rules for trailing units | Leg A at P = 1; the watchdog; on real clusters too |
@@ -9093,22 +9101,22 @@ ADR-0003 7.4 names four more that are not P3's: a skipped contact that closes, a
 and P1.4's interleaving).
 
 **A check of these tests**, by a reviewer with wrong versions of its own, before the exit's last run. It found no
-comparison of bits that cannot fail. What it did find, 5b5168f mends: some of the matrix's runs had no plain or no
+comparison of bits that cannot fail. What it did find, 0ce7807 mends: some of the matrix's runs had no plain or no
 audited job at a cap of all P, since the caps were drawn, and the events' seed followed the floating-point mode;
 Leg B's digests ran the matrix as one of a commit's tests; the fuzz failed 2 of 15,000 sequences wrongly, on a late
 worker that announces a job already retired, and a fallback in it, for a topology no sequence builds, could have
 hidden a wrong refusal; and the random scenes did not ask for two split banks in one plan, or two keys running in
-one job, though both come at the default counts. The runner had a check too (48e996b, 1303371): its warm-up blocks
+one job, though both come at the default counts. The runner had a check too (89a3675, f431436): its warm-up blocks
 were in its numbers, and three quarters of a key's time was the telemetry a plug-in never asks for.
 
 What the new tests catch by themselves, of the fourteen mutants of the job code they were tried on: T4's scenes
 eleven (not M17, M23, M24, which need a bank of 128 modes, a segment's padding under flush-to-zero and a stale
 precomputed pass), the threaded configuration fuzz nine (nor M3 and M20). One of my own found a gap: without the
 quiesce at its start, `prepare()` passed every check, since the plan's build quiesces again and a refused
-`prepare()` was asked nothing. The plan's test of who quiesces and the threaded fuzz fail on it now (de00867).
+`prepare()` was asked nothing. The plan's test of who quiesces and the threaded fuzz fail on it now (57be018).
 
 **The runner's first numbers** (report only; the M2 Pro in use, a load of 4.6 to 11.5; double, 48 kHz, blocks of
-128; at 1303371, 17 minutes). Microseconds a sample, the median of 5 rounds, the workers in the pool's own workgroup:
+128; at f431436, 17 minutes). Microseconds a sample, the median of 5 rounds, the workers in the pool's own workgroup:
 
 | Load | serial | P = 1 | 2 | 3 | 4 | 5 to 8 | CPU at 4, cores |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -9156,7 +9164,7 @@ The joins, on a nearly empty cluster (us; the last column: from `begin_block` to
   to lose is the clock's. Under a light load the system slows the cores further, 2.4 to 3.2 GHz for one wired key.
   The ten keys at P = 4 took 47 to 50 us a struck sample at 2.90 to 3.13 GHz in four rounds, and 37 at 3.25 GHz in the
   fifth. The runner prints each run's clock beside its times.
-- *P = 1 against the serial step* (the parent session's question about 157caa4's 45.3 us). In the same rounds the job
+- *P = 1 against the serial step* (the parent session's question about a66b906's 45.3 us). In the same rounds the job
   path at one participant costs 1.02 and 1.03 times the serial step on the piano's strings (1.01 to 1.08 over the
   eleven loads). The 45.3 us stood for something else: `BM_JobTypicalForms` listed the strings key by key, and
   there every string of a row is a piece of its own, since its neighbors in the list land on other rows, so no two
@@ -9170,7 +9178,7 @@ The joins, on a nearly empty cluster (us; the last column: from `begin_block` to
   for it now.
 
 **CI.** The nightly's long tests run in six jobs, ASan's in three. On the branch (run 51208480461, dispatched at
-a7dc0e7) every job is green but two of the macOS ones, which got no runner in 15 minutes and were cancelled. It is
+2856c5d) every job is green but two of the macOS ones, which got no runner in 15 minutes and were cancelled. It is
 the first run in which T21's threaded tests ended at full length on hosted runners, 8 seeds at P = 1-8:
 
 | Job | Minutes | Tests |
@@ -9182,12 +9190,12 @@ the first run in which T21's threaded tests ended at full length on hosted runne
 | ASan with UBSan, in three | 30, 57, 35 | 876 tests, by position in the list; four of the five longest stand in the second |
 | ThreadSanitizer, P up to 4 | 47 | 156 tests |
 
-The PR's first run (13701a5) failed one case on every Linux build, not by a bit: T4 draws its scenes from the standard
+The PR's first run (04f4051) failed one case on every Linux build, not by a bit: T4 draws its scenes from the standard
 library's distributions, which are each library's own, and with libstdc++'s none of the float case's 25 scenes split
-two banks of one plan, as the case had begun to ask. A case that meets none runs one scene more now (6f89d1e).
+two banks of one plan, as the case had begun to ask. A case that meets none runs one scene more now (db3d65d).
 
 **Tests** with P6.5 merged in: ctest (dev) 942/942 in 324 s (one skip by design), 0 warnings; pytest 720 passed,
-2 skipped. The branch alone (5867a76): 896/896 in 305 s, 24 tests more than P3.5's head, whose 872 took 346 s; pytest
+2 skipped. The branch alone (d0861a3): 896/896 in 305 s, 24 tests more than P3.5's head, whose 872 took 346 s; pytest
 693 passed, 2 skipped (5 more). Of `scripts/ci_local.sh`'s default list, at the merge: GCC 16, with GNU's standard
 library, passes its 942 (14 minutes); lint, asan, rtsan, float, release, python and python-float ran beside CI, their
 results in PR #34.
@@ -9205,14 +9213,14 @@ results in PR #34.
 - *ThreadSanitizer above P = 4* runs on this Mac alone (`ci_local.sh tsan`); CI's runners have four CPUs.
 - Renders: none (P3.6 adds no sound).
 
-### P5b's follow-up: the A6 idle path on layout strings, explicit kernels (ADR-0003 6.2, 6.3) — merged as 38ca162 (PR #7)
+### P5b's follow-up: the A6 idle path on layout strings, explicit kernels (ADR-0003 6.2, 6.3) — merged as c8ecb8a (PR #7)
 
-Branch `m3/p5-idle` from `milestone/m3` at 947a227: 0f8f2a4 (`simd::narrow`), 07e8125 (the
-kernels), bf4159c (`lifted_idle`'s map on the layer, after the local CI's rtsan job); the commits'
+Branch `m3/p5-idle` from `milestone/m3` at 0fd9e5c: 7614d0d (`simd::narrow`), a70e9bf (the
+kernels), fcb8e78 (`lifted_idle`'s map on the layer, after the local CI's rtsan job); the commits'
 messages have the details (their "nothing else moved" is corrected under Benchmarks below). P5b
 left one regression ("Decision 3 on this branch" in its entry): the A6 group's idle host step on
 layout strings, `BM_SubstepIdleLayout/1/x`, x1.04 with the dampers lifted and x1.14 resting against
-P5a (e1d1bd1). Only the tests build layout strings in A6 groups today; A5's piano builder may.
+P5a (144126d). Only the tests build layout strings in A6 groups today; A5's piano builder may.
 Evidence in `artifacts/m3/p5-idle/` (`notes.md`, `asm/`, `profile/`, `level0/`, `bench/`, `logs/`,
 `tools/`; the verification's round 1 in `verify-r1/`).
 
@@ -9226,11 +9234,11 @@ Evidence in `artifacts/m3/p5-idle/` (`notes.md`, `asm/`, `profile/`, `level0/`, 
 - The lifted commit's loop (`with_modes`) read each weight of a layout string through its
   `ModeColumn` (the column's fields and address per mode and port), and in both forms accumulated
   the port sums in memory.
-- Sampled (`sample`), the shares of the step stayed e1d1bd1's (resting: the pass 59%, the flows
+- Sampled (`sample`), the shares of the step stayed 144126d's (resting: the pass 59%, the flows
   21%; lifted: the commit's loop 61.5% against 58.8%), of a step 14% and 4% longer.
 
 **What**:
-- `simd::narrow` (0f8f2a4): two vectors' double lanes rounded to float, `widen_lo` and `widen_hi`'s
+- `simd::narrow` (7614d0d): two vectors' double lanes rounded to float, `widen_lo` and `widen_hi`'s
   inverse, on NEON, x86 (SSE2, AVX2) and the reference, so that a kernel in double stores the
   float configuration's states through the layer.
 - `core/include/bdsm/junctions/substep_idle.hpp`, the idle commit's passes, out of
@@ -9240,10 +9248,10 @@ Evidence in `artifacts/m3/p5-idle/` (`notes.md`, `asm/`, `profile/`, `level0/`, 
   operations in its order, T's rounding through `simd::narrow`, the lanes combined by
   `simd::reduce_tree`, and the tail is one scalar loop on base pointers moved to its chunk, the same
   in both addressings. Its chunk loop: 98 instructions on contiguous columns and 109 on blocks,
-  from 160 and 175. `lifted_idle` (bf4159c): the same map on the layer, with the products its sums
+  from 160 and 175. `lifted_idle` (fcb8e78): the same map on the layer, with the products its sums
   take, and the sums as scalar chains in mode order taken lane by lane (their order is the per-mode
   path's); the chunk's offset found once, the sums in registers, out of line per port count.
-  07e8125 had left its map to the vectorizer, which LLVM 23 vectorized one way on contiguous
+  a70e9bf had left its map to the vectorizer, which LLVM 23 vectorized one way on contiguous
   columns and another on blocks in one float form (the rtsan job's `simd_guard`: 14 vector and 74
   scalar instructions against 34 and 48). `substep_idle_commit` calls both with `kernels::Contig`
   on an arena bank and with a layout string's `ModeOffsets`.
@@ -9251,8 +9259,8 @@ Evidence in `artifacts/m3/p5-idle/` (`notes.md`, `asm/`, `profile/`, `level0/`, 
   132 instructions, no gain).
 
 **Level 0** (ADR-0003 2.1, a NaN compared as a NaN, no `LEVEL0_ZERO_SIGNS`; `scripts/level0/run.sh
-947a227` from this branch, the code tree bf4159c's; `level0/<run>/`; 07e8125's tree gave the same,
-`level0/07e8125-*`):
+0fd9e5c` from this branch, the code tree fcb8e78's; `level0/<run>/`; a70e9bf's tree gave the same,
+`level0/a70e9bf-*`):
 
 | Build | Result |
 | --- | --- |
@@ -9270,7 +9278,7 @@ what they had been (64 functions, double and float), so the 5-round benchmarks b
 **Tests**:
 - `test_substep_idle` (new; 3 cases, 154 028 assertions): (1) the passes on blocks laid out as
   StringLayout's (4 and 8 modes per block, the layout's stride and an odd one) against contiguous
-  columns, against a frozen copy of 947a227's code (`legacy_substep_idle.hpp`) on both
+  columns, against a frozen copy of 0fd9e5c's code (`legacy_substep_idle.hpp`) on both
   addressings, and against their reference-type instantiations, bit for bit: P = 1-4
   (`fused_idle`) and 0-4 (`lifted_idle`), N = 0-25 (every N mod 8), K = 1-4 and 6, audited or not,
   from random, signed-zero, subnormal and non-finite values, IEEE and flush-to-zero, double and
@@ -9290,8 +9298,8 @@ what they had been (64 functions, double and float), so the 5-round benchmarks b
 - Mutants, each build forced (make compares whole seconds here): 19 of the kernels each fail
   `test_substep_idle`, 5 at the cluster's call sites and chunk offsets its cluster case
   (`tools/mutants.py`, `mutants_cluster.py`).
-- ctest (dev) 480/480 and pytest 556 passed, 2 skipped, before each commit (0f8f2a4's on a tree
-  with 07e8125's changes too); clang -fsyntax-only -Werror for x86-64 (SSE2, AVX2 + FMA), the
+- ctest (dev) 480/480 and pytest 556 passed, 2 skipped, before each commit (7614d0d's on a tree
+  with a70e9bf's changes too); clang -fsyntax-only -Werror for x86-64 (SSE2, AVX2 + FMA), the
   scalar backend and float; `test_substep_idle` and `test_simd` pass on the scalar backend.
 
 **Verification** (the policy of 2026-12-08: adversarial checks of the numerics on used paths, at
@@ -9300,9 +9308,9 @@ frozen-copy comparisons, the cluster case, the mutants, Level 0 in three builds,
 every lane's operations against the frozen copy (operand order, a negation folded into FMLS or
 VFNMADD, the rounding through `narrow`, the tree). No defect in a value; two findings in the code,
 each fixed and checked again: the first Level-0 run's record (above: a header's includes), and the
-first local CI's rtsan job, whose `simd_guard` found 07e8125's `lifted_idle` compiled one way on
-contiguous columns and another on blocks by LLVM 23 (its map left to the vectorizer; bf4159c puts
-it on the layer). Round 1, an independent verifier at 83c315a (bf4159c's code; `verify-r1/`),
+first local CI's rtsan job, whose `simd_guard` found a70e9bf's `lifted_idle` compiled one way on
+contiguous columns and another on blocks by LLVM 23 (its map left to the vectorizer; fcb8e78 puts
+it on the layer). Round 1, an independent verifier at 316f104 (fcb8e78's code; `verify-r1/`),
 found no defect in the code:
 - Level 0 by its own harness (`verify-r1/l0h/`): A6 groups of StringLayout strings and of arena
   strings with 1-4 bank ports (no interior port; the hammer, the damper, or both; the two and a
@@ -9312,7 +9320,7 @@ found no defect in the code:
   audited and plain steps, 600 host steps each; per configuration a digest of every bit of every
   mode's q and v, every port's flows, each bank's energy, every group string's step record, the
   contacts, the audit and the host energy at every host step (a NaN hashed as one value). Built
-  from 947a227 and from this branch with Apple clang 21 -O2 and -O3, LLVM clang 23 -O2 and GCC 16
+  from 0fd9e5c and from this branch with Apple clang 21 -O2 and -O3, LLVM clang 23 -O2 and GCC 16
   -O2, and run in double and float with IEEE subnormals, with flush-to-zero, and with
   flush-to-zero set after subnormal states were stored: 24 combinations of 9 260 configurations
   each, 0 differ. Its first version (8 360 configurations) caught each of five mutants of the
@@ -9327,19 +9335,19 @@ found no defect in the code:
   checks, 184 with auto-vectorization off, where the kernels as committed pass all 384.
 - The benchmarks reproduced, and the whole suite measured at the final code (below).
 - Its write-up findings, fixed together afterwards: the benchmarks' "nothing else moved", which
-  rested on 103 rows measured at 07e8125 (below); a comment in `test_substep_contract.cpp` that still
+  rested on 103 rows measured at a70e9bf (below); a comment in `test_substep_contract.cpp` that still
   placed `fused_idle` in `cluster_substep.hpp`; and this paragraph, which said no separate verifier
   had run.
 
 **Benchmarks** (release, Apple clang 21; minima, and the per-round ratio's median [range]; load
 from other work on the machine too). Which code each row was measured at: the builder measured 25
-idle rows at bf4159c's code (the table and the first two items below) and 103 rows of 13 families at
-07e8125's (the third); the verification's round 1 measured the whole suite at the final code (the
-fourth). The idle rows of the final code: 6 interleaved rounds of eight builds, 947a227, e1d1bd1
-with `BM_SubstepIdleLayout` applied, 07e8125 and bf4159c, each in double and float, load 2.7-4.0
+idle rows at fcb8e78's code (the table and the first two items below) and 103 rows of 13 families at
+a70e9bf's (the third); the verification's round 1 measured the whole suite at the final code (the
+fourth). The idle rows of the final code: 6 interleaved rounds of eight builds, 0fd9e5c, 144126d
+with `BM_SubstepIdleLayout` applied, a70e9bf and fcb8e78, each in double and float, load 2.7-4.0
 (`bench/focus3-table.txt`):
 
-| Benchmark (µs per block) | 947a227 | e1d1bd1 | After | After / 947a227 | After / e1d1bd1 |
+| Benchmark (µs per block) | 0fd9e5c | 144126d | After | After / 0fd9e5c | After / 144126d |
 | --- | --- | --- | --- | --- | --- |
 | `BM_SubstepIdleLayout/1/0`, layout, lifted | 86.58 | 83.08 | 63.85 | x0.732 [0.703-0.746] | x0.765 [0.751-0.802] |
 | `BM_SubstepIdleLayout/1/1`, layout, resting | 52.96 | 46.55 | 39.19 | x0.746 [0.715-0.767] | x0.837 [0.820-0.874] |
@@ -9347,13 +9355,13 @@ with `BM_SubstepIdleLayout` applied, 07e8125 and bf4159c, each in double and flo
 | `/0/0` and `/0/1`, arena, lifted and resting | 83.16, 47.40 | 83.45, 46.94 | 62.14, 35.22 | x0.750, x0.743 | x0.750, x0.756 |
 | the same two, float | 83.40, 48.52 | 83.43, 47.54 | 65.46, 39.06 | x0.789, x0.808 | x0.786, x0.821 |
 
-- The damped sub-stepped keys (arena strings) against 947a227: idle, dampers resting
+- The damped sub-stepped keys (arena strings) against 0fd9e5c: idle, dampers resting
   (`DampedSubsteppedKey/note/K/0`) x0.768-0.908, float x0.805-0.973; lifted (`/1`) x0.746-0.860,
   float x0.776-0.874; the undamped C7 key's idle block (`SubsteppedKey/K/0`) x0.950-0.971, float
   x0.919-0.925.
-- bf4159c against 07e8125: double level (the lifted rows x0.985-1.010); float x1.045-1.061 on the
+- fcb8e78 against a70e9bf: double level (the lifted rows x0.985-1.010); float x1.045-1.061 on the
   43 and 60 keys' lifted blocks and `BM_SubstepIdleLayout/x/0`, level on the others (question 4).
-- At 07e8125's code only, against 947a227 and e1d1bd1 (5 interleaved rounds of six builds, 103
+- At a70e9bf's code only, against 0fd9e5c and 144126d (5 interleaved rounds of six builds, 103
   rows of 13 families, load 2.8-5.9; `bench/table.txt`): the strike windows
   (`DampedSubsteppedKey/.../2`) x0.959-0.996; the lift and engaged commits (`/3`, `/4`), which run
   no changed function, x0.972-1.025, and x0.976-1.016 in a focused A/B of 10 rounds
@@ -9362,17 +9370,17 @@ with `BM_SubstepIdleLayout` applied, 07e8125 and bf4159c, each in double and flo
   and `/2` x0.977, the pedal, the release, `StrikeMove` and `JunctionPrepare` x0.961-0.998; float
   rows at x1.014-1.026 in code this branch does not change are level in a focused A/B of 8 rounds
   (x0.996-1.012, `bench/focus2-table.txt`). The "nothing else moved" this entry first gave here,
-  and the commit messages' (07e8125's and 83c315a's, left as they are), rested on these rows alone:
-  `BM_TopChordFF`, whose sub-stepped top keys are undamped and run `lifted_idle` (the pass bf4159c
+  and the commit messages' (a70e9bf's and 316f104's, left as they are), rested on these rows alone:
+  `BM_TopChordFF`, whose sub-stepped top keys are undamped and run `lifted_idle` (the pass fcb8e78
   rewrote), and the other families (`BridgeKey`, `EngineStub`, `JunctionCluster`, `HostUpdate*`,
   `HostKernel*`, `PianoScaleTwoAxis*`, `Board*`, `Case*`, `FdnTail` and others) were not measured.
   The next item replaces that claim.
-- The whole suite at the final code (the verification's round 1: 83c315a's tree, which is
-  bf4159c's code, against 947a227, double and float, each round's best of 2 or 3 repetitions;
+- The whole suite at the final code (the verification's round 1: 316f104's tree, which is
+  fcb8e78's code, against 0fd9e5c, double and float, each round's best of 2 or 3 repetitions;
   `verify-r1/bench/`):
-  - `BM_SubstepIdleLayout` again (`A`, 7 rounds of six builds with e1d1bd1's, load 4.0-4.8):
-    layout lifted x0.740 of 947a227 and x0.771 of e1d1bd1, resting x0.748 and x0.834; float x0.777
-    and x0.807, x0.801 and x0.897; the arena rows x0.744-0.748, float x0.787-0.796, of 947a227.
+  - `BM_SubstepIdleLayout` again (`A`, 7 rounds of six builds with 144126d's, load 4.0-4.8):
+    layout lifted x0.740 of 0fd9e5c and x0.771 of 144126d, resting x0.748 and x0.834; float x0.777
+    and x0.807, x0.801 and x0.897; the arena rows x0.744-0.748, float x0.787-0.796, of 0fd9e5c.
   - The sub-stepped families (`B`: `DampedSubsteppedKey` and `SubsteppedKey`, 72 rows, 5 rounds,
     load 2.5-4.3), sub-stepped (K >= 1): the damped keys' idle blocks x0.732-0.919, float
     x0.771-0.970; the C7 key's (`SubsteppedKey/K/0`) x0.934-0.959, float x0.921-0.949; the strike
@@ -9392,8 +9400,8 @@ with `BM_SubstepIdleLayout` applied, 07e8125 and bf4159c, each in double and flo
     `PianoScaleCluster/230/48`, `JunctionCluster32Proxy/0/300/48` and `PedalLiftCompat/0` in float;
     each in both types: medians x0.996-1.000, the four x0.996-0.999; load 4.0-5.2).
 
-**Local CI** (`scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint release`, at bf4159c, each job
-in its own build tree, 2 393 s; `ci-final/`). The first run, at 07e8125, passed every job but rtsan
+**Local CI** (`scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint release`, at fcb8e78, each job
+in its own build tree, 2 393 s; `ci-final/`). The first run, at a70e9bf, passed every job but rtsan
 (`ci-first/`: the `simd_guard` finding above).
 
 | Job | Result |
@@ -9414,7 +9422,7 @@ in its own build tree, 2 393 s; `ci-final/`). The first run, at 07e8125, passed 
    widen, bit-clear and a fixed reduction tree"); `narrow` is new. Proposed: add it to the list.
    **Decided 2026-12-14** (your answer: "yes"): added to 6.2's list.
 2. On layout strings the resting step still takes x1.11 of the arena's (39.19 against 35.22 µs;
-   947a227: 52.96 against 47.40, x1.12): the blocked chunk loop (109 instructions against 98) and
+   0fd9e5c: 52.96 against 47.40, x1.12): the blocked chunk loop (109 instructions against 98) and
    the blocks' other columns in the cache. Both are well below P5a. Left.
 3. Not done, a possible next step: the lifted idle relation (`substep_idle_relation`) runs a second
    chain over the modes each step (fa . v + fb . q, about a quarter of the lifted step); the idle
@@ -9422,53 +9430,53 @@ in its own build tree, 2 393 s; `ci-final/`). The first run, at 07e8125, passed 
    It changes A6's cached sums and their invalidation, which eight verification rounds covered.
 4. In float, `lifted_idle`'s chains: the compiler's SLP vectorizer packs the energy chain with a
    port chain into one vector (an insert and an extract on the loop-carried chain each chunk), x1.05
-   on the bigger keys' lifted blocks against 07e8125, where the map was the vectorizer's. Making
+   on the bigger keys' lifted blocks against a70e9bf, where the map was the vectorizer's. Making
    the chains explicit vectors (the two energy chains as a pair, the port chains across ports) would
    fix it; it needs lane zips in the layer. Proposed: a later step, with the layer's operations of
    question 1.
 
-### P5b: the block layout, its strided accessors, four-slot padding, the negated columns, the board's eight-port dot blocks (ADR-0003 P5, 6.3) — merged as b3aa86e (PR #5)
+### P5b: the block layout, its strided accessors, four-slot padding, the negated columns, the board's eight-port dot blocks (ADR-0003 P5, 6.3) — merged as 677f8d3 (PR #5)
 
-Branch `m3/p5b` from `m3/p5a` at e1d1bd1 (P5a, merged into `milestone/m3` as 190be64, PR #4),
+Branch `m3/p5b` from `m3/p5a` at 144126d (P5a, merged into `milestone/m3` as 7d93a24, PR #4),
 PR #5. It is P5's second half: the rest of ADR-0003 6.3, with the strided per-string accessors 6.3
-says its layouts need. Fourteen commits built its Level-0 part: 38bcb68 (the accessors) with
-c647f23 (their tests), 9caa24d (the block layout), 2f0f5c1 (the board's dot blocks), c2de75c (a
-benchmark of struck strings) and 14b6e60 (P5a's question 8), eb7320f (four-slot padding);
-`scripts/level0` for the new call sites (394f0b9, 4d177eb, 2157e71, 4b14897); the guard (6aa1aac,
-8ea75e3); a test fix (51fac48). That part held Level 0 (2.1, a NaN compared as a NaN) against
-e1d1bd1 in every build checked: Apple clang 21 at -O2 and -O3, LLVM clang 23 at -O2 and x86-64 at
+says its layouts need. Fourteen commits built its Level-0 part: 5f07a86 (the accessors) with
+e8c5d5f (their tests), e9417d4 (the block layout), 41c32f2 (the board's dot blocks), 934e918 (a
+benchmark of struck strings) and 7231ff3 (P5a's question 8), 8fb2e1d (four-slot padding);
+`scripts/level0` for the new call sites (516fbca, 522331f, ec021e4, 1a6f887); the guard (a3fbd9d,
+005832b); a test fix (2e0f93b). That part held Level 0 (2.1, a NaN compared as a NaN) against
+144126d in every build checked: Apple clang 21 at -O2 and -O3, LLVM clang 23 at -O2 and x86-64 at
 the SSE2 floor under Rosetta, in double and in float, with IEEE subnormals and under flush-to-zero
-(the evidence below). Three forms of 6.3 change the sign of some exact zeros against e1d1bd1, never
+(the evidence below). Three forms of 6.3 change the sign of some exact zeros against 144126d, never
 a value, so they were built apart, on `m3/p5b-neg` (PR #6): the negated columns ($-d_k$, $-c_q$),
 four-slot padding without the dropped chunk's zeros, and 4-mode blocks for one and two ports. On
 2026-12-13 you approved the first two as Level-1 changes of signed zeros only, merged here
-(fc5f69d), and dropped the third (952ddc5). 6.3's first two rows are amended to what is built:
+(7f78091), and dropped the third (dfccf6e). 6.3's first two rows are amended to what is built:
 blocks of the kernels' own chunk (8 modes for one- and two-port segments, 4 for three and four),
 and every segment padded to its kernels' chunk, four-port segments included.
 
 **Your decisions (2026-12-13)** on the review brief's four decisions: "every decision/recommendation
 looks good except 2, can you elaborate on that one?" and, after the explanation of the second,
 "let's go with (a)". They decide all thirteen questions below, and the work they asked for has
-landed: decision 3's in 50adb12, decision 4's (question 7) in 0c8ff15 and 00164f3 ("Decision 3
+landed: decision 3's in 9ef9192, decision 4's (question 7) in 3b7d012 and 92f0dfd ("Decision 3
 on this branch" and "Question 7 on this branch" below).
 
 | Decision | Questions | Landed |
 | --- | --- | --- |
-| 1. The negated columns (1582418) and four-slot padding without the dropped chunk's zero (9bbcddb), approved as Level-1 changes of signed zeros only: every value unchanged | 4, 6, 11, 12 | `m3/p5b-neg` merged (fc5f69d), with `scripts/level0`'s zero sum (0d86ea2, d945e10) and 30760be's comments and tests; ADR-0003 2.1, and 6.3's heading and second and third rows, in the approved wording with the additions listed below (8dbe0ab) |
-| 2. Option (a): one- and two-port segments keep their 8-mode blocks, and 6.3's first two rows are amended: each kernel chunk of a segment (4 or 8 modes) as one block, and each segment padded to its kernels' chunk, four-port segments included | 1, 2, 13 | 4d7034c, which came with the merge, reverted (952ddc5); 6.3's first two rows (8dbe0ab) |
-| 3. `BM_StrikeMove/0`'s 20% fixed now, as a Level-0 step: a chunk-wise `column_dot` and a blocked form of `ModalBank::with_modes` (each chunk's modes are contiguous, so a chunk of 8 is one of `simd::dot`'s lane vectors and two chunks of 4 make one: the same lanes and order) | 9 | 69ccc64 (`BM_SubstepIdleLayout`, the A6 group's idle step on layout strings) and 50adb12 (the chunk-wise `column_dot`; `ModalBank::with_mode_runs`, the blocked form, with `prepare()`'s Y0 sums through it): Level 0 against 1ff8298; `BM_StrikeMove/0` x0.84 against 1ff8298's code, x0.997-1.012 against e1d1bd1 (float x1.036-1.046) |
-| 4. The rest as proposed: 14b6e60 kept (3); the C++ round trip stands in for the bindings' (5); `scripts/level0`'s blind spots fixed and the digest-patch generators moved into it, before P3 (7); the 1-3% on the arena path accepted (8); eight-port dot blocks on every backend (10, option (a)) | 3, 5, 7, 8, 10 | 3, 5, 8 and 10 change nothing; 7: 0c8ff15 (`digests.py`: an added test that fails fails the comparison; a test name two binaries register keeps a record per binary) and 00164f3 (`make_patch.py`, the one generator of `kernel_digest.patch`; its `--check` runs first in `run.sh` and in pytest) |
+| 1. The negated columns (c60e95d) and four-slot padding without the dropped chunk's zero (90a1a46), approved as Level-1 changes of signed zeros only: every value unchanged | 4, 6, 11, 12 | `m3/p5b-neg` merged (7f78091), with `scripts/level0`'s zero sum (d042b3f, a8f24cb) and a4e616a's comments and tests; ADR-0003 2.1, and 6.3's heading and second and third rows, in the approved wording with the additions listed below (cc9b454) |
+| 2. Option (a): one- and two-port segments keep their 8-mode blocks, and 6.3's first two rows are amended: each kernel chunk of a segment (4 or 8 modes) as one block, and each segment padded to its kernels' chunk, four-port segments included | 1, 2, 13 | 1c27641, which came with the merge, reverted (dfccf6e); 6.3's first two rows (cc9b454) |
+| 3. `BM_StrikeMove/0`'s 20% fixed now, as a Level-0 step: a chunk-wise `column_dot` and a blocked form of `ModalBank::with_modes` (each chunk's modes are contiguous, so a chunk of 8 is one of `simd::dot`'s lane vectors and two chunks of 4 make one: the same lanes and order) | 9 | d0bbeda (`BM_SubstepIdleLayout`, the A6 group's idle step on layout strings) and 9ef9192 (the chunk-wise `column_dot`; `ModalBank::with_mode_runs`, the blocked form, with `prepare()`'s Y0 sums through it): Level 0 against ef27e6c; `BM_StrikeMove/0` x0.84 against ef27e6c's code, x0.997-1.012 against 144126d (float x1.036-1.046) |
+| 4. The rest as proposed: 7231ff3 kept (3); the C++ round trip stands in for the bindings' (5); `scripts/level0`'s blind spots fixed and the digest-patch generators moved into it, before P3 (7); the 1-3% on the arena path accepted (8); eight-port dot blocks on every backend (10, option (a)) | 3, 5, 7, 8, 10 | 3, 5, 8 and 10 change nothing; 7: 3b7d012 (`digests.py`: an added test that fails fails the comparison; a test name two binaries register keeps a record per binary) and 92f0dfd (`make_patch.py`, the one generator of `kernel_digest.patch`; its `--check` runs first in `run.sh` and in pytest) |
 
 **Decisions 1 and 2 on this branch** (`artifacts/m3/p5b/decisions/`: `logs/`, `level0/`, `bench/`
 and `tools/`):
 
-- The merge (fc5f69d) has 830b552's tree, so the approved step's subsection below holds for it.
-  The revert (952ddc5) brings the code back to 9bbcddb's: `core/` differs from 9bbcddb in comments
-  alone (30760be's and ea9032e's, and the revert's, which cite the approval and the amended rows).
-  One test needed more than the revert: 30760be's "with IEEE subnormals a padded run turns an end
-  flow of -0 from underflowed products +0" used 4d7034c's `chunk_slots`, which `block_modes`
+- The merge (7f78091) has 0a5e0df's tree, so the approved step's subsection below holds for it.
+  The revert (dfccf6e) brings the code back to 90a1a46's: `core/` differs from 90a1a46 in comments
+  alone (a4e616a's and 31c9563's, and the revert's, which cite the approval and the amended rows).
+  One test needed more than the revert: a4e616a's "with IEEE subnormals a padded run turns an end
+  flow of -0 from underflowed products +0" used 1c27641's `chunk_slots`, which `block_modes`
   replaces, the same 8 or 4. The guard twins every blocked kernel with the scalar tail again, 32
-  twins in 200 checks (4d7034c had twinned only the three- and four-port ones, whose tails alone
+  twins in 200 checks (1c27641 had twinned only the three- and four-port ones, whose tails alone
   then lay in one block).
 
 Level 0 at the revert's code (`scripts/level0/run.sh` from this worktree, the head's tree against
@@ -9478,40 +9486,40 @@ a NaN compared as a NaN, the base run twice; the renders under `DenormalGuard`; 
 
 | Against | Build | Result |
 | --- | --- | --- |
-| 830b552, `m3/p5b-neg`'s head (4-mode blocks) | Apple clang 21 -O2 (RelWithDebInfo), with the renders | 473 tests identical in every bit in double and in float: 0 differ in value, 0 in NaN bits alone, 0 in zero signs alone, every test passing in both trees; 765 806 428 kernel passes hashed in double and 756 893 798 in float, as many in each tree; the base against itself identical; the 17 render records identical in every bit |
-| 830b552 | Apple clang 21 -O3 (Release) | the same: 473 tests identical in every bit in double and in float, the same pass counts |
-| 830b552 | LLVM clang 23.1.7 -O2 | the same: 473 tests identical in every bit in double and in float |
-| 9eff653, `m3/p5b` before the merge (`LEVEL0_ZERO_SIGNS=1`) | Apple clang 21 -O2, with the renders | 467 tests in common: every value identical (0 differ); 62 differ in zero signs alone in double and 62 in float, and 1 in NaN bits alone in each (`test_string_layout`'s non-finite case), the candidate's counts; every test passing in both trees; the base against itself identical; the 17 render records identical in every bit. Exit 1 only because 3 tests were renamed (their old names are unmatched); 3 more are new |
-| 9eff653 (`LEVEL0_ZERO_SIGNS=1`) | Apple clang 21 -O3 | the same counts: 0 differ, 62 and 62 in zero signs alone, 1 and 1 in NaN bits alone |
+| 0a5e0df, `m3/p5b-neg`'s head (4-mode blocks) | Apple clang 21 -O2 (RelWithDebInfo), with the renders | 473 tests identical in every bit in double and in float: 0 differ in value, 0 in NaN bits alone, 0 in zero signs alone, every test passing in both trees; 765 806 428 kernel passes hashed in double and 756 893 798 in float, as many in each tree; the base against itself identical; the 17 render records identical in every bit |
+| 0a5e0df | Apple clang 21 -O3 (Release) | the same: 473 tests identical in every bit in double and in float, the same pass counts |
+| 0a5e0df | LLVM clang 23.1.7 -O2 | the same: 473 tests identical in every bit in double and in float |
+| 5c6a18b, `m3/p5b` before the merge (`LEVEL0_ZERO_SIGNS=1`) | Apple clang 21 -O2, with the renders | 467 tests in common: every value identical (0 differ); 62 differ in zero signs alone in double and 62 in float, and 1 in NaN bits alone in each (`test_string_layout`'s non-finite case), the candidate's counts; every test passing in both trees; the base against itself identical; the 17 render records identical in every bit. Exit 1 only because 3 tests were renamed (their old names are unmatched); 3 more are new |
+| 5c6a18b (`LEVEL0_ZERO_SIGNS=1`) | Apple clang 21 -O3 | the same counts: 0 differ, 62 and 62 in zero signs alone, 1 and 1 in NaN bits alone |
 
-- Tests at the head's code (952ddc5): ctest (dev) 475/475 and pytest 551 passed, 2 skipped,
+- Tests at the head's code (dfccf6e): ctest (dev) 475/475 and pytest 551 passed, 2 skipped,
   before each commit; `simd_guard` 200/200, its 32 twins equal. The three changed test binaries,
   `test_simd`, `test_string_layout` and `test_modal_bank`, also pass in the float configuration,
   under GCC 16 (-Werror, no warning; `simd_guard` 200/200 there too), in the rtsan job's build
   (LLVM 23, RealtimeSanitizer, -Wfunction-effects with -Werror: no warning, no report;
   `simd_guard` 200/200) and in the asan job's build (LLVM 23, ASan and UBSan, Debug: no report).
   The Level-0 runs above ran every test in double and in float, each test's exit status compared.
-- Benchmarks (release preset; 5 interleaved rounds of six builds, 9eff653, the merge fc5f69d and
+- Benchmarks (release preset; 5 interleaved rounds of six builds, 5c6a18b, the merge 7f78091 and
   the revert, each in double and in the float configuration, the order rotating; 1-minute load
   3.2-11.0, median 5.0; `bench/table.txt`; the revert's message has the details). The revert
   against the merge's 4-mode blocks: the layout runs of one- and two-port strings x0.973-1.004 in
   double (PianoScaleCluster/230/96 x0.973 [0.968-0.984], lower in every round) and x0.941-0.984
-  in float, the reverse of 4d7034c's own measurement; a layout string's own bank level (x1.003,
+  in float, the reverse of 1c27641's own measurement; a layout string's own bank level (x1.003,
   float x1.007). Code that is the same in both builds moved by up to 4% in double (StringKey/1/0
   x1.033, DamperStrings/3 x1.042), the floor of these rounds; a focused A/B of the revert alone (8
   rounds on a quieter machine, load 2.2-3.9; `bench/focus-table.txt`) puts that code level
   (StringKey/1/0 x1.001, DamperStrings/3 x1.002, DamperTypical/0 x1.002) and the layout runs of
   one- and two-port strings at x0.980-0.996 in double (PianoScaleCluster/230/96 x0.980
-  [0.953-0.990]) and x0.951-0.975 in float. The head against 9eff653, the approved step and the
+  [0.953-0.990]) and x0.951-0.975 in float. The head against 5c6a18b, the approved step and the
   revert together (the 5 rounds): DamperTypical/0 33.09 to 32.45 µs, x0.980 [0.969-1.019] (float
   x0.975), /2 x0.986; the layout runs x0.975-1.009; PianoScaleClusterPerBank/230/48 x1.033
   [0.989-1.038] at the median and x1.003 at the minima; the arena banks and the generic path
   x0.989-0.998; DamperStrings x0.980-1.008.
-- ADR-0003 (8dbe0ab): the approved wording (the approved step's subsection, "ADR-0003's
+- ADR-0003 (cc9b454): the approved wording (the approved step's subsection, "ADR-0003's
   wording") in 2.1, 6.3's heading and 6.3's first three rows, and after 6.3's table a note with
   your words and what the amendment records (the three rows as built, option (a), Level 1 by 2.1,
   every value unchanged). The ADR departs from the drafted text in these points, which you
-  approved on 2026-12-14 ("yes, i approve the wording"; 8dbe0ab's message names the first alone):
+  approved on 2026-12-14 ("yes, i approve the wording"; cc9b454's message names the first alone):
   - four-slot padding named beside the negated columns in 2.1 and in 6.3's heading, since
     decision 1 approves both as Level 1 and the drafted second row says the padding is
     bit-identical up to the sign of zero; as drafted, 2.1 would still have counted it Level 0;
@@ -9523,7 +9531,7 @@ a NaN compared as a NaN, the base run twice; the renders under `DenormalGuard`; 
     instead of 8");
   - the Measured cells cite P5b's in-place numbers: the second row's "about −1% on three-port
     strings, and level without the inert chunk's zero (P5b)", where the draft had "level" (the −1%
-    is four-slot padding's share with eb7320f: "Benchmarks" of the Level-0 part below); the third
+    is four-slot padding's share with 8fb2e1d: "Benchmarks" of the Level-0 part below); the third
     row's "x0.95-1.01 (P5b)", the draft's number with its source;
   - the first row's status keeps its "(`across_bench`, `aosoa_bench`)", which the drafted status
     omits, and adds "P5b's digests" to it;
@@ -9539,14 +9547,14 @@ a NaN compared as a NaN, the base run twice; the renders under `DenormalGuard`; 
 **Decision 3 on this branch** (`artifacts/m3/p5b/decisions/d3/`: `notes.md`, `profile/`, `logs/`,
 `mutants/`, `level0/`, `bench/` and `tools/`):
 
-- 69ccc64 adds `BM_SubstepIdleLayout/layout/engaged` (`bench/bench_substep.cpp`), the A6 group's
+- d0bbeda adds `BM_SubstepIdleLayout/layout/engaged` (`bench/bench_substep.cpp`), the A6 group's
   idle host step (one 48-sample block) of the M2 key of MIDI 60, six four-port strings sub-stepped
   K = 2 with no hammer, its strings carved from an arena (layout 0) or from one StringLayout (1),
   the dampers lifted (0) or resting (1): no benchmark had measured a layout string in an A6 group.
-  Against e1d1bd1, where a layout string's columns were contiguous, 69ccc64's layout rows were
+  Against 144126d, where a layout string's columns were contiguous, d0bbeda's layout rows were
   x1.308 (lifted) and x1.594 (resting), its arena rows level: question 9's strided
   `recompute_flows()` at the host rate (sampled: `column_dot` 30% and 43% of the time).
-- 50adb12, the fix. `column_dot` reads chunk-wise: on the columns a bank holds (contiguous, or in
+- 9ef9192, the fix. `column_dot` reads chunk-wise: on the columns a bank holds (contiguous, or in
   chunks of 4 or 8 modes) a lane vector's eight modes are two runs of four consecutive elements at
   fixed offsets, read as the SIMD layer's vectors (`simd::chunk_width<T, 4>()` lanes each) from
   offsets moved by a constant. That is `simd::dot`'s vector loop: the same modes on the same lanes,
@@ -9562,15 +9570,15 @@ a NaN compared as a NaN, the base run twice; the renders under `DenormalGuard`; 
   `with_modes` (through `with_mode_runs` it made the arena idle path about 10% slower in a quick
   check: five inlined copies of the loop in `substep_idle_commit`); `fused_idle`'s Blocked reads,
   already chunk-wise; `CBString::prepare()`'s loop through `mass(n)` and `weight(b, n)`.
-- Where the update's time goes (`sample`, `profile/`), double: at e1d1bd1 `ModalBank::prepare()`
-  25.3%, `recompute_flows()` 8.4%; at 1ff8298 `prepare()` 27.6%, `column_dot` 15.2% out of line;
-  at 50adb12 `prepare()` 24.7%, `recompute_flows_any()` 8.6%, the rest in e1d1bd1's proportions.
-  In float what is left above e1d1bd1 (about 10 ns, sampled at 50adb12) is spread thin:
+- Where the update's time goes (`sample`, `profile/`), double: at 144126d `ModalBank::prepare()`
+  25.3%, `recompute_flows()` 8.4%; at ef27e6c `prepare()` 27.6%, `column_dot` 15.2% out of line;
+  at 9ef9192 `prepare()` 24.7%, `recompute_flows_any()` 8.6%, the rest in 144126d's proportions.
+  In float what is left above 144126d (about 10 ns, sampled at 9ef9192) is spread thin:
   `CBString::prepare()`'s loop through `mass(n)` and `weight(b, n)` (per-mode addressing, not a
   `with_modes` loop) +4 ns, `prepare()` +3, the benchmark hook's `set_weight` calls +2 and
   `recompute_flows_any()` +2. Not addressed here: a point for review.
 
-Level 0 at 50adb12's code (`scripts/level0/run.sh 1ff8298` from this worktree, builder 1's head
+Level 0 at 9ef9192's code (`scripts/level0/run.sh ef27e6c` from this worktree, builder 1's head
 as the base: every bit, a NaN compared as a NaN, no `LEVEL0_ZERO_SIGNS`; `d3/level0/<run>/`, the
 three runs on one code tree):
 
@@ -9580,7 +9588,7 @@ three runs on one code tree):
 | Apple clang 21 -O3 (Release) | the same: 473 identical in every bit in double and in float, the same pass counts |
 | LLVM clang 23.1.7 -O2 | the same: 473 identical in every bit in double and in float, the same pass counts |
 
-- Tests (50adb12): `test_mode_column` checks `column_dot` against `simd::dot` on every pair of 15
+- Tests (9ef9192): `test_mode_column` checks `column_dot` against `simd::dot` on every pair of 15
   shapes (chunks of 1-16 modes at several strides: the chunk-wise loop and the mode-by-mode one,
   a and b in different shapes), 0-41 modes, special values, IEEE and flush-to-zero, float and
   double, and `RunModes` at every mode's element. A new `test_string_layout` case compares
@@ -9597,11 +9605,11 @@ three runs on one code tree):
   pass in the float configuration, under GCC 16 (-Werror, no warning), in the rtsan build (LLVM
   23, RealtimeSanitizer, -Wfunction-effects with -Werror; `test_realtime` too) and under ASan +
   UBSan (Debug). clang-format clean; clang-tidy 23 gives builder 1's 71 unique warnings.
-- Benchmarks (release, Apple clang 21; interleaved rounds of six builds, e1d1bd1 with the new
-  benchmark applied, 69ccc64 and 50adb12, each in double and in the float configuration, the
+- Benchmarks (release, Apple clang 21; interleaved rounds of six builds, 144126d with the new
+  benchmark applied, d0bbeda and 9ef9192, each in double and in the float configuration, the
   order rotating; each round's best of 3 repetitions; `d3/bench/`):
 
-  | Benchmark | e1d1bd1 | 69ccc64 | 50adb12 | 50adb12 / 69ccc64 | 50adb12 / e1d1bd1 |
+  | Benchmark | 144126d | d0bbeda | 9ef9192 | 9ef9192 / d0bbeda | 9ef9192 / 144126d |
   | --- | --- | --- | --- | --- | --- |
   | `BM_StrikeMove/0` (µs), 8 focused rounds | 0.2287 | 0.2748 | 0.2295 | x0.840 [0.792-0.889] | x0.997 [0.948-1.067] |
   | the same, float | 0.2339 | 0.2770 | 0.2420 | x0.876 [0.832-0.925] | x1.036 [0.989-1.095] |
@@ -9614,23 +9622,23 @@ three runs on one code tree):
 
   The table's 5 rounds: 47 benchmarks, 1-minute load 2.6-4.3 (median 3.1); the focused 8: load
   3.5-7.4 (median 4.1). The values are the minima over the rounds, the ratios the median [range]
-  of the per-round ratios. Nothing else moved against 69ccc64 in the 5 rounds: the arena rows of
+  of the per-round ratios. Nothing else moved against d0bbeda in the 5 rounds: the arena rows of
   `BM_SubstepIdleLayout` x0.996-1.004; question 8's arena path `DampedSubsteppedKey/43/2/0`
   x1.008, `/60/2/0` x0.998, `ModalBank/48/2` x0.996, the sub-stepped keys x0.992-1.009 and the
   arena banks x0.980-1.004 in double; the layout runs, `StringKey`, the dampers and the host
   updates x0.983-1.007. The lift commits `/43/2/3` and `/60/2/3`, at x1.011 and x1.027 there
   (float x0.995 and x1.033), run none of the changed functions; a focused A/B of 10 rounds (load
   2.7-8.5) puts them and the engaged commits at x0.993-1.025, each range across 1, and
-  `ModalBank/48/2` and `/96/4` at x0.991-1.002. The layout rows that remain above e1d1bd1 are the
+  `ModalBank/48/2` and `/96/4` at x0.991-1.002. The layout rows that remain above 144126d are the
   A6 idle path's: `fused_idle` on Blocked addressing compiles to about half the vector
   instructions of its contiguous form (22 against 43 in `fused_idle_row<double, 3, 2>`), and the
   idle commit's lifted loop keeps `with_modes`. Only the tests build layout strings in A6 groups
   today; not addressed here: a point for review.
 
-**Question 7 on this branch** (0c8ff15 and 00164f3; `artifacts/m3/p5b/decisions/q7/`: `logs/`,
+**Question 7 on this branch** (3b7d012 and 92f0dfd; `artifacts/m3/p5b/decisions/q7/`: `logs/`,
 `level0/` and `tools/`). Tooling only: no engine change, so no benchmark.
 
-- 0c8ff15: `digests.py`'s two blind spots.
+- 3b7d012: `digests.py`'s two blind spots.
   - `compare --allow-added` lets a key that only the working tree has pass only if its record
     shows no failure. An added test that exits non-zero (a skip too, since the test did not run)
     or an added scene that raised now fails the run, listed as "(added, failing: exit status 1)".
@@ -9642,7 +9650,7 @@ three runs on one code tree):
     on Apple silicon, so every key there is as before.
   - `run.sh` now fails when the base's two runs differ (that comparison printed but never set the
     exit status), and stops when `digests.py ctest` fails.
-- 00164f3: `make_patch.py`, one entry point that makes `kernel_digest.patch` for a tree's call
+- 92f0dfd: `make_patch.py`, one entry point that makes `kernel_digest.patch` for a tree's call
   sites.
   - It replaces the three layered generators in P5b's artifacts (`b2/digest/make_patch.py`,
     `b3/digest/add_generic_hooks.py`, `b3/digest/layout_real_modes.py`) and the negated-columns
@@ -9659,14 +9667,14 @@ three runs on one code tree):
     three files with the generator's. `run.sh` runs it first and stops on a stale patch; pytest
     runs it on the tree.
 - The committed patch, reproduced.
-  - Given the committed header, `make_patch.py` on c204201 (the tree that patch was made from)
+  - Given the committed header, `make_patch.py` on 3757aa2 (the tree that patch was made from)
     gives the committed patch byte for byte, except its `---` and `+++` lines.
-  - The regenerated patch (00164f3) has the same 58 hunk lines, at line numbers moved by 1 to 40
-    (by the six commits since c204201 that changed the two files, 1582418 to 50adb12), and the
+  - The regenerated patch (92f0dfd) has the same 58 hunk lines, at line numbers moved by 1 to 40
+    (by the six commits since 3757aa2 that changed the two files, c60e95d to 9ef9192), and the
     header's new comment and format.
-  - Both patches apply with no fuzz to c204201, 9eff653, 830b552, fc5f69d, 952ddc5, 1ff8298,
-    69ccc64, 50adb12 and 1f94b6e. On each they give the same two hooked headers byte for byte and
-    the same `kernel_digest.hpp` code. Neither applies to e1d1bd1, which takes the contiguous patch,
+  - Both patches apply with no fuzz to 3757aa2, 5c6a18b, 0a5e0df, 7f78091, dfccf6e, ef27e6c,
+    d0bbeda, 9ef9192 and c191358. On each they give the same two hooked headers byte for byte and
+    the same `kernel_digest.hpp` code. Neither applies to 144126d, which takes the contiguous patch,
     unchanged (`logs/patch-equiv.txt`).
 - Tests: `test_level0.py` has 13 cases. Each of the 5 new ones failed before the fix
   (`logs/pytest-level0-before.log`):
@@ -9677,7 +9685,7 @@ three runs on one code tree):
   - the committed patch is the generator's on this tree;
   - the generator gives the same file twice and stops at a call site found 0 or 2 times, and
     `--check` fails a patch that no longer applies with no fuzz or that writes another hook.
-- Level 0, the check of this tooling (`run.sh 1f94b6e` from this worktree; Apple clang 21 -O2,
+- Level 0, the check of this tooling (`run.sh c191358` from this worktree; Apple clang 21 -O2,
   with the renders; `level0/1f9-o2/`):
   - the digest patch was checked first, and both trees took it;
   - 475 tests are identical in every bit in double and in float: 0 differ, 0 in NaN bits or zero
@@ -9685,10 +9693,10 @@ three runs on one code tree):
   - the base against itself is identical, every test passes in both trees, and the 17 render
     records are identical;
   - the working tree's records also equal builder 2's records of the same code in every bit
-    (50adb12's, made with the previous scripts and patch: `d3/level0/1ff-o2/`;
+    (9ef9192's, made with the previous scripts and patch: `d3/level0/1ff-o2/`;
     `logs/records-vs-builder2.txt`).
 
-**The hand-back (2026-12-13)**, at 00164f3's code. Before each of builder 3's commits: ctest (dev)
+**The hand-back (2026-12-13)**, at 92f0dfd's code. Before each of builder 3's commits: ctest (dev)
 477/477 and pytest 554, then 556 passed, 2 skipped (551 before question 7's five cases). The
 local CI, run once (`scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint release`, each job in
 its own build tree, 2 326 s; `build/ci-*.log`, `q7/logs/ci-local.txt`): every job passed the
@@ -9701,7 +9709,7 @@ first time, so nothing needed fixing.
 | tsan (LLVM 23, the tsan label) | pass: 11/11 in 543 s (T4_fuzz_tsan 529 s; the planted race as its expected failure) |
 | float (the float preset, BDSM_FLOAT) | pass: ctest 475/475 |
 | gcc (GCC 16, -Werror) | pass: ctest 477/477, 0 warnings |
-| lint (clang-format, ruff, clang-tidy 23) | pass; clang-tidy's 71 unique warnings (checks newer than CI's clang-tidy 18, none an error) are builder 2's set after 50adb12 (`d3/logs/lint-tidy2.log`) |
+| lint (clang-format, ruff, clang-tidy 23) | pass; clang-tidy's 71 unique warnings (checks newer than CI's clang-tidy 18, none an error) are builder 2's set after 9ef9192 (`d3/logs/lint-tidy2.log`) |
 | release (the release preset, -Werror; Apple clang 21 -O3) | pass: ctest 477/477, 0 warnings |
 | not run here | apple (the dev preset's ctest before every commit), python and python-float (pytest before every commit; the reference renders in the Level-0 run), bench (decision 3's measurements), embedded-m7, fuzz-full, plugins, plugins-rtsan |
 
@@ -9727,12 +9735,12 @@ and `core/` has no `__LINE__`, `__COUNTER__` or `source_location`), so no benchm
   and 2 on this branch" above, the approved step's "ADR-0003's wording" below), where one was.
 - Builds before and after. Release (Apple clang 21 -O3): of the 193 objects and 38 executables all
   but `test_simd`'s object and executable are byte-identical, and those differ only in the line
-  numbers below `test_simd.cpp`'s longer comment: 75a17f4's file, and the new one with a `#line`
+  numbers below `test_simd.cpp`'s longer comment: 5f833f1's file, and the new one with a `#line`
   restoring the old numbering, compiled with the build's command under the same name, both give the
   previous object byte for byte. In the dev and float presets (Apple clang 21 -O2 -g), a tree of the
   dev preset with LLVM 23 (-O2 -g) and the rtsan job's (LLVM 23), every object's and executable's
   code (`__TEXT,__text`) is unchanged but `test_simd`'s; in the first three the renumbered copy
-  gives its previous code, and it and 75a17f4's file, compiled alike, differ only in their debug
+  gives its previous code, and it and 5f833f1's file, compiled alike, differ only in their debug
   sections (which move the zero-fill section's address). ctest (dev) 477/477, pytest 556 passed, 2
   skipped; clang-format (the lint job's 23.1.5) clean; `make_patch.py --check` passes.
 
@@ -9745,16 +9753,16 @@ and `core/` has no `__LINE__`, `__COUNTER__` or `source_location`), so no benchm
   modes, the gap 0 for an arena bank's contiguous column. Every per-mode access of a bank's columns
   in ModalBank, `cluster_substep.hpp` and `bridge.hpp` goes through it, and `data()` is left to the
   kernels; `column_dot` is `simd::dot` read through it (its lanes, multiply-adds and tree;
-  chunk-wise since 50adb12, decision 3: each lane vector as two runs of four, the SIMD layer's
+  chunk-wise since 9ef9192, decision 3: each lane vector as two runs of four, the SIMD layer's
   vectors). So energy, `set_state`, the per-mode accessors, telemetry and the per-bank Cluster
   path work on a layout string as on an arena string. A hot loop chooses its access once (`ModalBank::with_modes`,
   both forms inlined): the plain strided address cost 6-17% on the idle sub-stepped key and the
   board's volume velocity, and clang folded a per-access branch back into it; `energy()` and
   `recompute_flows()` keep the contiguous code inline and call strided forms out of line. Since
-  50adb12 `prepare()`'s Y0 sums run block by block through `with_mode_runs`, `with_modes`' blocked
+  9ef9192 `prepare()`'s Y0 sums run block by block through `with_mode_runs`, `with_modes`' blocked
   form (decision 3).
-- **The block layout** (9caa24d). StringLayout stores the columns the fused step reads (q, v, the
-  decay columns, ndk = $-d_k$ and ncq = $-c_q$ since 1582418, $y_0$ and the P weights) in blocks:
+- **The block layout** (e9417d4). StringLayout stores the columns the fused step reads (q, v, the
+  decay columns, ndk = $-d_k$ and ncq = $-c_q$ since c60e95d, $y_0$ and the P weights) in blocks:
   each chunk of L = `block_modes(P)` modes, the fused kernels' chunk (8 for one or two ports, 4 for
   three or four), is one block of L (5 + P) elements, q[L] v[L] ndk[L] ncq[L] y0[L] w_0[L] ... (48,
   56, 32 and 36 elements: 384, 448, 256 and 288 bytes in double), a segment's blocks consecutive
@@ -9768,54 +9776,54 @@ and `core/` has no `__LINE__`, `__COUNTER__` or `source_location`), so no benchm
   two alike. `ModalBank::Storage` carries the block stride (0: contiguous; a blocked bank has at
   most four ports), and A6's idle pass (`fused_idle`) reads a layout fast string's blocks through
   the bank's `ModeOffsets`.
-- **Four-slot padding** (eb7320f; plain since 9bbcddb). A segment is padded to its kernels' chunk:
+- **Four-slot padding** (8fb2e1d; plain since 90a1a46). A segment is padded to its kernels' chunk:
   4 slots for three or four ports (8 before), 8 for one or two, and the runs' sums are those of the
-  segment so padded. eb7320f had kept the sums of 8-slot padding: where a three- or four-port
+  segment so padded. 8fb2e1d had kept the sums of 8-slot padding: where a three- or four-port
   segment's slots are an odd multiple of four, the padded kernels took the missing inert chunk's
   exact zero (`dropped`, +0 from `inert_chunk_zero`) and added it to every lane of the sums that
   chunk's +0 products reach (the free sums with an effort, the end flows) after the last chunk,
-  before the lane tree. 9bbcddb, approved with the negated columns (decision 1), removed that
+  before the lane tree. 90a1a46, approved with the negated columns (decision 1), removed that
   mechanism: a lane sum of -0 now keeps its sign where eight-slot padding's inert chunk made it +0
   (Level 1, signed zeros only; the approved step's subsection below).
-- **The board's dot blocks at eight ports** (2f0f5c1; 6.2: an 8-port block had compiled to scalar
+- **The board's dot blocks at eight ports** (41c32f2; 6.2: an 8-port block had compiled to scalar
   code, 3x slower). `kernels::dot_block<T, B>` through the layer, and `ModalBank::multi_dot` (the
   generic path, more than four ports: the board's flows) in blocks of eight ports and one of the
   rest. Each port keeps its four lanes as before (lane l takes modes l, l + 4, ...; the last N mod 4
   modes on lanes 0, 1, ... in a scalar tail; the tree ((a0 + a1) + (a2 + a3))), so every sum and its
-  order is e1d1bd1's; `effort_block_kernel` keeps its blocks of four, since eight would reorder its
-  sums. e1d1bd1's blocks are frozen in `tests/cpp/legacy_dot_block.hpp`. A port's four double
+  order is 144126d's; `effort_block_kernel` keeps its blocks of four, since eight would reorder its
+  sums. 144126d's blocks are frozen in `tests/cpp/legacy_dot_block.hpp`. A port's four double
   lanes are two vectors at 128 bits, so an eight-port block holds 16 partial-sum vectors: NEON's 32
   registers keep them, but at x86-64's SSE2 floor, 16 registers in all, the eight-port double block
   spills three per 4-mode chunk (question 10); float's, the blocks of one to seven ports and AVX2's
   do not.
-- **P5a's question 8, the spill** (14b6e60). With the block layout (one block pointer for seven
+- **P5a's question 8, the spill** (7231ff3). With the block layout (one block pointer for seven
   column pointers) Apple clang 21 no longer spills in `StringLayout<double>::apply_run<2>`; LLVM
   clang 23 at -O2 still did. `step_pass_vectors` now takes the effort kinds and in double keeps a
   pass's partial sums and effort broadcasts within 10 vectors (`kStepPassLiveDouble`): only the
   two-port double step with both effort kinds changes, to one-vector passes. A pass holds whole
-  lanes, so the bits are the one pass's. `BM_DamperStrings/3` (c2de75c) drives every string's hammer
+  lanes, so the bits are the one pass's. `BM_DamperStrings/3` (934e918) drives every string's hammer
   port at every step, the case that runs this step.
 - **`scripts/level0`** (P5a's question 7). `kernel_digest.patch` hooks the block layout's call sites
-  and hashes q and v through `ModeColumn`s, mode by mode; e1d1bd1's patch is kept as
+  and hashes q and v through `ModeColumn`s, mode by mode; 144126d's patch is kept as
   `kernel_digest.contiguous.patch`, and `run.sh` applies to each tree the first patch that applies
   with no fuzz, so both trees hash the same values in the same order. Both patches now also hash
   ModalBank's generic passes (a board's), of a layout segment its own modes only (the trees pad
   differently) and whether its padding is inert. `run.sh` takes the build type, more CMake arguments
   and whether to render from the environment (`LEVEL0_BUILD_TYPE`, `LEVEL0_CMAKE_ARGS`,
-  `LEVEL0_RENDERS`). Since 0d86ea2 and d945e10 every test digest also carries a sum that hashes each
+  `LEVEL0_RENDERS`). Since d042b3f and a8f24cb every test digest also carries a sum that hashes each
   zero as +0, the zero told by its bits, and `LEVEL0_ZERO_SIGNS=1` passes the tests and renders
   whose zero signs alone differ: the check for a Level-1 step of signed zeros. Since question 7
-  (0c8ff15, 00164f3) a test the working tree adds that fails fails the comparison, a test name two
+  (3b7d012, 92f0dfd) a test the working tree adds that fails fails the comparison, a test name two
   binaries register keeps a record per binary, and `make_patch.py` makes `kernel_digest.patch`
   for the current call sites; `run.sh` first checks the patch against them
   (`make_patch.py --check`).
 - **The guard** (`simd_guard`): 200 checks, P5a's 76 kernels and 124 new: the same 76 on blocks
   (the runs' fixed stride, a layout string's bank's run-time stride), the 16 dot blocks (one to
   eight ports, double and float), and 32 twins: each blocked kernel with the scalar tail holds
-  exactly its contiguous twin's floating-point instruction counts (6aa1aac: at -O3 and on x86 clang
+  exactly its contiguous twin's floating-point instruction counts (a3fbd9d: at -O3 and on x86 clang
   schedules the padded kernels' two forms apart, with the same bits, so they are not twinned),
-  required where the twins' type fuses its multiply-add (2b14441, below). 51fac48 had 216 checks:
-  9bbcddb removed the 16 padded kernels that took the dropped chunk's zero at run time. Every new
+  required where the twins' type fuses its multiply-add (3cb0452, below). 2e0f93b had 216 checks:
+  90a1a46 removed the 16 padded kernels that took the dropped chunk's zero at run time. Every new
   kernel on the audio path is in it; as in P5a, the out-of-line audited apply and the steps with
   non-finite efforts are not.
 
@@ -9823,14 +9831,14 @@ and `core/` has no `__LINE__`, `__COUNTER__` or `source_location`), so no benchm
 only, never a value; built apart on `m3/p5b-neg` as one Level-1 step of signed zeros, with digests
 before and after: the approved step's subsection below)
 
-| Form | What changes against e1d1bd1, in the reference build | Evidence | Decided on 2026-12-13 |
+| Form | What changes against 144126d, in the reference build | Evidence | Decided on 2026-12-13 |
 | --- | --- | --- | --- |
-| 6.3's negated columns ($-d_k$, $-c_q$) | `fmadd(-c_q, x, -δv)` gives +0 where today's vector loops negate an exactly zero free increment to -0 (P5a's first finding) | P5a's first finding; they came to you as their own step (question 4) | approved as Level 1, signed zeros only (decision 1): 1582418, merged in fc5f69d |
-| 4-mode blocks for one- and two-port segments (6.3's first row as worded) | clang vectorizes part of the bank kernels' scalar tail (Apple clang 21 -O2, `ModalBank::free_loop<P, false>`), so an exactly zero free increment is stored -0 in its vector iterations and +0 in its scalar ones; a tail split over two 4-mode blocks ran wholly scalar, +0 where e1d1bd1 has -0, on a layout string's own bank | `test_simd [blocks]` on the 4-mode draft: 32, 48 and 4 sign-only runs; `artifacts/m3/p5b/b2/blocks4-wip.patch`, `notes-builder2.md` | dropped (decision 2, option (a)): with the negated columns the form changes no bit (4d7034c), but it slowed the runs of one- and two-port strings; reverted (952ddc5) |
-| Plain four-slot padding (6.3's second row, without the dropped zero) | each inert slot adds +0 x +0 to the end flows (and to the free sums under an effort), which turns a lane of -0 into +0; without the chunk a -0 stays | the padding harness (`artifacts/m3/p5b/b3/pad/`): 192 of 2 433 segment-steps with end flows -0 where e1d1bd1 has +0, all under flush-to-zero, three and four ports, n = 4 mod 8, double and float alike; `test_simd [padding]` also with IEEE subnormals, products below the subnormals (135 runs) | approved as Level 1, signed zeros only (decision 1): 9bbcddb, merged in fc5f69d |
+| 6.3's negated columns ($-d_k$, $-c_q$) | `fmadd(-c_q, x, -δv)` gives +0 where today's vector loops negate an exactly zero free increment to -0 (P5a's first finding) | P5a's first finding; they came to you as their own step (question 4) | approved as Level 1, signed zeros only (decision 1): c60e95d, merged in 7f78091 |
+| 4-mode blocks for one- and two-port segments (6.3's first row as worded) | clang vectorizes part of the bank kernels' scalar tail (Apple clang 21 -O2, `ModalBank::free_loop<P, false>`), so an exactly zero free increment is stored -0 in its vector iterations and +0 in its scalar ones; a tail split over two 4-mode blocks ran wholly scalar, +0 where 144126d has -0, on a layout string's own bank | `test_simd [blocks]` on the 4-mode draft: 32, 48 and 4 sign-only runs; `artifacts/m3/p5b/b2/blocks4-wip.patch`, `notes-builder2.md` | dropped (decision 2, option (a)): with the negated columns the form changes no bit (1c27641), but it slowed the runs of one- and two-port strings; reverted (dfccf6e) |
+| Plain four-slot padding (6.3's second row, without the dropped zero) | each inert slot adds +0 x +0 to the end flows (and to the free sums under an effort), which turns a lane of -0 into +0; without the chunk a -0 stays | the padding harness (`artifacts/m3/p5b/b3/pad/`): 192 of 2 433 segment-steps with end flows -0 where 144126d has +0, all under flush-to-zero, three and four ports, n = 4 mod 8, double and float alike; `test_simd [padding]` also with IEEE subnormals, products below the subnormals (135 runs) | approved as Level 1, signed zeros only (decision 1): 90a1a46, merged in 7f78091 |
 
-**Level 0: the evidence** (of the Level-0 part, at 51fac48; the head's is in "Your decisions"
-above. `scripts/level0/run.sh e1d1bd1`: every ctest test (459 in common; `fuzz-full` left out, as
+**Level 0: the evidence** (of the Level-0 part, at 2e0f93b; the head's is in "Your decisions"
+above. `scripts/level0/run.sh 144126d`: every ctest test (459 in common; `fuzz-full` left out, as
 the presets do) in its own process, built with the digest hook in double and in the float
 configuration, each test's exit status and the digest of every kernel pass it makes (StringLayout's
 runs, ModalBank's fused and generic passes: q, v and dv mode by mode, the flows), the base run
@@ -9843,33 +9851,33 @@ runs under `DenormalGuard`. This entry's runs are in `artifacts/m3/p5b/b4/level0
 
 | Build | At | Result |
 | --- | --- | --- |
-| Apple clang 21 at -O2 (RelWithDebInfo: the dev and RelWithDebInfo presets), the reference | 51fac48 | 459 tests identical in double and in float, 0 differing in NaN bits alone; 253 of them run string kernels or board passes: 761 413 804 kernel passes hashed in double and 752 501 174 in float, as many in each tree; e1d1bd1 against itself identical; the 11 added tests pass |
-| The renders (bdsmcore Release, under flush-to-zero) | 51fac48 | 17 records identical: 12 renders (`string_key` A0, C4 and C7 and C4 with T19's typical and dense MIDI files, in double and float; silence with both files) and `piano.json`'s four "cannot render a piano yet" |
-| Apple clang 21 at -O3 (Release: the release preset, bdsmcore) | 51fac48 | the same: 459 identical in double and float, 0 in NaN bits alone, the same pass counts |
-| LLVM clang 23.1.7 at -O2 (the rtsan job's compiler) | eb7320f (builder 3; the later commits change tests and the guard only) | 459 identical in double and float, 0 in NaN bits alone |
-| x86-64 at the SSE2 floor (Apple clang 21, `CMAKE_OSX_ARCHITECTURES=x86_64`, tests under Rosetta) | 51fac48 (builder 3); dd2816f (the verification) | 459 with every value identical, double and float; one test differs in raw NaN bits (`test_string_layout`'s "a non-finite effort leaves no trace in a layout string's padding", since 9caa24d: which NaN survives an addition follows the operand order the compiler picks, P5a's second finding), Level 0 by 2.1's NaN note. Scenes built to reach NaNs show far more of it: in the verification's harness (below), 718 of its 1 200 StringLayout scenes with an infinite effort half-way (and 1e300 seven steps on) differ in raw NaN bits alone, at -O2 and at -O3 alike: 577 of 600 in float, 141 of 600 in double, on the per-bank path (366) and the runs (352), with IEEE subnormals and under flush-to-zero. Each is identical with a NaN as one value, and the arm64 builds differ in none of them (GCC 16, not a reference build: 145, in float). Level 0 by the same note |
-| Kernels, directly | 51fac48 | blocked against contiguous kernels (`test_simd [blocks]`; the contiguous ones are e1d1bd1's code, held to its frozen kernels by P5a's case), the dot blocks against e1d1bd1's frozen ones (`[dot]`), a run one chunk short with the zero against the full padding (`[padding]`): every bit on Apple clang 21 at -O2 and -O3 and LLVM 23 at -O2, and at clang -O0 (the asan job) |
-| The padding harness (`b3/pad/pad_ab.cpp`, built against each tree) | eb7320f | segments of one to four ports at every mode count mod 8, subnormal products, all four effort kinds, IEEE and flush-to-zero, double and float: eb7320f against e1d1bd1, all 2 433 segment-steps identical on Apple clang 21 at -O3, LLVM 23 at -O2 and x86-64 SSE2 |
+| Apple clang 21 at -O2 (RelWithDebInfo: the dev and RelWithDebInfo presets), the reference | 2e0f93b | 459 tests identical in double and in float, 0 differing in NaN bits alone; 253 of them run string kernels or board passes: 761 413 804 kernel passes hashed in double and 752 501 174 in float, as many in each tree; 144126d against itself identical; the 11 added tests pass |
+| The renders (bdsmcore Release, under flush-to-zero) | 2e0f93b | 17 records identical: 12 renders (`string_key` A0, C4 and C7 and C4 with T19's typical and dense MIDI files, in double and float; silence with both files) and `piano.json`'s four "cannot render a piano yet" |
+| Apple clang 21 at -O3 (Release: the release preset, bdsmcore) | 2e0f93b | the same: 459 identical in double and float, 0 in NaN bits alone, the same pass counts |
+| LLVM clang 23.1.7 at -O2 (the rtsan job's compiler) | 8fb2e1d (builder 3; the later commits change tests and the guard only) | 459 identical in double and float, 0 in NaN bits alone |
+| x86-64 at the SSE2 floor (Apple clang 21, `CMAKE_OSX_ARCHITECTURES=x86_64`, tests under Rosetta) | 2e0f93b (builder 3); e3e1b4b (the verification) | 459 with every value identical, double and float; one test differs in raw NaN bits (`test_string_layout`'s "a non-finite effort leaves no trace in a layout string's padding", since e9417d4: which NaN survives an addition follows the operand order the compiler picks, P5a's second finding), Level 0 by 2.1's NaN note. Scenes built to reach NaNs show far more of it: in the verification's harness (below), 718 of its 1 200 StringLayout scenes with an infinite effort half-way (and 1e300 seven steps on) differ in raw NaN bits alone, at -O2 and at -O3 alike: 577 of 600 in float, 141 of 600 in double, on the per-bank path (366) and the runs (352), with IEEE subnormals and under flush-to-zero. Each is identical with a NaN as one value, and the arm64 builds differ in none of them (GCC 16, not a reference build: 145, in float). Level 0 by the same note |
+| Kernels, directly | 2e0f93b | blocked against contiguous kernels (`test_simd [blocks]`; the contiguous ones are 144126d's code, held to its frozen kernels by P5a's case), the dot blocks against 144126d's frozen ones (`[dot]`), a run one chunk short with the zero against the full padding (`[padding]`): every bit on Apple clang 21 at -O2 and -O3 and LLVM 23 at -O2, and at clang -O0 (the asan job) |
+| The padding harness (`b3/pad/pad_ab.cpp`, built against each tree) | 8fb2e1d | segments of one to four ports at every mode count mod 8, subnormal products, all four effort kinds, IEEE and flush-to-zero, double and float: 8fb2e1d against 144126d, all 2 433 segment-steps identical on Apple clang 21 at -O3, LLVM 23 at -O2 and x86-64 SSE2 |
 
-Outside the reference builds, at 51fac48: under GCC 16 at -O2 (the gcc job's build) the blocked
+Outside the reference builds, at 2e0f93b: under GCC 16 at -O2 (the gcc job's build) the blocked
 kernels differ from the contiguous ones in a zero's sign in 4 of 17 382 double runs of one of
 `test_simd [blocks]`'s value sets, values equal (counted and warned: GCC is not an exact-sign
 build), the kind of change P5a's question 2 (a) accepted for that build; at clang -O0 none. With
-the negated columns no run differs in any build: `test_simd` is exact in every build since 1582418.
+the negated columns no run differs in any build: `test_simd` is exact in every build since c60e95d.
 
-**Benchmarks** of the Level-0 part (release preset; 7 interleaved rounds of four builds, e1d1bd1
+**Benchmarks** of the Level-0 part (release preset; 7 interleaved rounds of four builds, 144126d
 and the Level-0 part's head, each in double and in the float configuration, the order rotating;
 1-minute load 2.3-5.7, median 3.2; real time min / median of each round's best of 3 repetitions,
 and the after/before ratio within each round, median [range]; `artifacts/m3/p5b/b4/bench/`; each
 commit's own before and after are in its message; the approved step's are in its subsection, the
-head's against 9eff653 in "Your decisions")
+head's against 5c6a18b in "Your decisions")
 
 | Benchmark | Double before | Double after | Double after/before | Float after/before |
 | --- | --- | --- | --- | --- |
 | BM_DamperTypical/0, the typical scene (88 keys, 468 strings) | 33.68 / 33.79 µs | 33.03 / 33.28 µs | x0.985 [0.980-0.994] | x0.982 [0.960-0.990] |
 | BM_DamperTypical/2, pedal down | 31.67 / 31.86 µs | 31.15 / 31.45 µs | x0.983 [0.943-1.017] | x1.001 [0.969-1.042] |
 | BM_DamperStrings/0, /1, /2 (the dampers' three-port strings) | 23.78, 26.25, 28.75 µs (min) | 22.68, 24.26, 26.53 µs | x0.953, x0.925, x0.919 | x0.949, x0.946, x0.951 |
-| BM_DamperStrings/3, struck strings (new, c2de75c) | 39.86 µs (builder 3's 5 rounds, the benchmark built at e1d1bd1) | 36.18 / 36.49 µs | x0.906 (builder 3's) | float 23.78 µs after |
+| BM_DamperStrings/3, struck strings (new, 934e918) | 39.86 µs (builder 3's 5 rounds, the benchmark built at 144126d) | 36.18 / 36.49 µs | x0.906 (builder 3's) | float 23.78 µs after |
 | BM_PianoScaleCluster/230/48, /230/96 (the layout runs) | 23.38, 24.52 µs | 22.20, 23.17 µs | x0.952, x0.944 | x0.956, x0.950 |
 | BM_PianoScaleTwoAxis/230/48/1500, /230/48/2300, /230/96/1500 | 24.00, 25.22, 25.28 µs | 22.79, 24.31, 23.91 µs | x0.952, x0.949, x0.950 | x0.940, x0.917, x0.928 |
 | BM_PianoScaleTwoAxisProxy/230/48, /96; Wired/230/48/0, /1 | 25.26, 26.45; 24.60, 25.63 µs | 24.05, 25.07; 23.91, 24.73 µs | x0.952, x0.950; x0.944, x0.963 | x0.978, x0.912; x0.933, x0.976 |
@@ -9877,7 +9885,7 @@ head's against 9eff653 in "Your decisions")
 | BM_JunctionCluster/16/300/48, /0/300/48, /8/300/48; /16/16/4, /0/16/4 | 2084, 2083, 2087; 795, 806 ns | 2018, 2024, 2018; 788, 795 ns | x0.967, x0.974, x0.962; x0.992, x0.969 | x0.852, x0.864, x0.848; x0.986, x0.980 |
 | BM_StringKey/1/0, /1/40, /3/0 (one 48-sample block; arena strings) | 10.13, 9.85, 24.64 µs | 10.09, 9.81, 24.61 µs | x1.004, x1.012, x0.968 | x0.997, x1.007, x1.007 |
 | BM_BridgeKey/0, /1 | 125.7, 112.7 µs | 120.7, 108.0 µs | x0.960, x0.961 | x0.872, x0.862 |
-| BM_ModalBank/96/1, /2, /3, /4 (arena banks: e1d1bd1's kernels, one branch per call) | 62.89, 75.98, 96.09, 111.4 ns | 63.09, 75.82, 95.91, 111.2 ns | x1.005, x1.005, x1.002, x1.002 | x1.001, x1.001, x0.999, x0.997 |
+| BM_ModalBank/96/1, /2, /3, /4 (arena banks: 144126d's kernels, one branch per call) | 62.89, 75.98, 96.09, 111.4 ns | 63.09, 75.82, 95.91, 111.2 ns | x1.005, x1.005, x1.002, x1.002 | x1.001, x1.001, x0.999, x0.997 |
 | BM_ModalBank/16/2, /48/2, /1024/2, /4096/2 | 20.35, 40.78, 730.3, 4919 ns | 20.43, 41.22, 733.7, 4948 ns | x1.001, x1.025 [0.996-1.111], x1.004, x1.004 | x1.009, x1.007, x1.000, x0.994 |
 | BM_ModalBank/300/16 (the generic path: the dot blocks) | 881.7 ns | 808.9 ns | x0.915 [0.902-0.962] | x0.642 [0.624-0.651] |
 | The board: BoardBank, BoardElements/0, /1 | 1908, 1525, 1585 ns | 1759, 1428, 1487 ns | x0.928, x0.935, x0.945 | x0.814, x0.832, x0.836 |
@@ -9892,40 +9900,40 @@ head's against 9eff653 in "Your decisions")
   [0.996-1.044], 40.49 to 41.06 ns at the minimum), DampedSubsteppedKey/43/2/0 x1.011 [1.003-1.034]
   (94.65 to 95.52 µs), /60/2/2 x1.001, ModalBank/300/16 x0.916 [0.884-0.920], SimdDot level
   (question 8).
-- The whole suite against `bench/baseline.json` (f5390db, before P5a; `compare.py --threshold 0.15`
+- The whole suite against `bench/baseline.json` (2196c33, before P5a; `compare.py --threshold 0.15`
   on `--benchmark_repetitions=5 --benchmark_min_time=0.2s`, load 3.2-4.0; `bench/compare.txt`): 210
   compared, one above 15%, `BM_StrikeMove/0` +24.9% (question 9); 51 faster by more than 5%
   (ModalBank/96/3 -52.0% and /96/4 -51.0%, the damped keys' idle passes at the host rate up to
   -41.2%, StringKey/3/0 -38.6%: mostly P5a's), 152 within 5%, and six more slower by 5-10%
   (HostKernelWoodbury/16/2 +9.7%, DampedSubsteppedKey/84/2/3, /60/4/3, /84/4/3 +6.1-6.6%, /60/2/0
-  +5.8%, EngineStub/88 +5.2%), which an 8-round A/B against e1d1bd1 (load 2.3-2.8; `bench/slower/`)
+  +5.8%, EngineStub/88 +5.2%), which an 8-round A/B against 144126d (load 2.3-2.8; `bench/slower/`)
   puts at x0.999-1.004 (HostKernelWoodbury, EngineStub, HostUpdateRows/32/16/1) and x1.015-1.032
   (the damped keys' lift commits and idle pass, question 8).
 - With the Level-0 part the double typical scene took 33.0 µs of the 20.8 µs period on one core
-  (159%), against 33.7 µs (162%) at e1d1bd1. The layout's runs gain 4-8% (the three-port damper
+  (159%), against 33.7 µs (162%) at 144126d. The layout's runs gain 4-8% (the three-port damper
   scenes up to 8%, of which four-slot padding about 1%), the board's dot blocks 5-7% in double and
   16-19% in float
   (float's four-port blocks had been bound by the multiply-add latency), the generic 16-port bank
   8.5% and 36%; the arena paths are level within about 1%.
 
-**Tests** (of the Level-0 part, at 51fac48; the approved step changed `test_simd`,
+**Tests** (of the Level-0 part, at 2e0f93b; the approved step changed `test_simd`,
 `test_string_layout` and `test_modal_bank`: its subsection below; the head's runs are in "Your
 decisions")
 
 | Test | Result |
 | --- | --- |
 | `test_mode_column` (new, 2 cases) | the addressing at chunks of 4 and 8 and strides 4-56, double and float: each mode on its own element, nothing else touched; `column_dot` against `simd::dot` bit for bit on strided copies holding signed zeros, subnormals, infinities and NaN (a NaN as a NaN), IEEE and flush-to-zero: 2 400 runs per type and mode, 0 differ |
-| `test_simd [blocks]` (new) | every kernel, port count, effort combination and tail length on blocks at the layout's stride and with a gap, against the contiguous kernels (which P5a's case holds to e1d1bd1's frozen kernels): 17 382 runs per type and value set (IEEE; signed zeros and subnormals in the state; that under flush-to-zero), 0 differ in value, 0 in sign on the exact-sign builds; gaps and coefficient columns untouched |
-| `test_simd [dot]` (new) | `dot_block<T, B>`, B = 1-8, at the backend's width and at width 1, against e1d1bd1's frozen four-port blocks (`legacy_dot_block.hpp`) and each port alone; N = 0-27, 37, 48, 95-97; four value sets (moderate, special, every product underflowing, non-finite), IEEE and flush-to-zero: 3 168 runs per type and set, 0 differ, signed zeros included (580 sums of -0 per set where `fmadd` fuses) |
+| `test_simd [blocks]` (new) | every kernel, port count, effort combination and tail length on blocks at the layout's stride and with a gap, against the contiguous kernels (which P5a's case holds to 144126d's frozen kernels): 17 382 runs per type and value set (IEEE; signed zeros and subnormals in the state; that under flush-to-zero), 0 differ in value, 0 in sign on the exact-sign builds; gaps and coefficient columns untouched |
+| `test_simd [dot]` (new) | `dot_block<T, B>`, B = 1-8, at the backend's width and at width 1, against 144126d's frozen four-port blocks (`legacy_dot_block.hpp`) and each port alone; N = 0-27, 37, 48, 95-97; four value sets (moderate, special, every product underflowing, non-finite), IEEE and flush-to-zero: 3 168 runs per type and set, 0 differ, signed zeros included (580 sums of -0 per set where `fmadd` fuses) |
 | `test_simd [padding]` (new) | every padded kernel with 4-mode chunks (three and four ports: free pass, apply, fused step) run one chunk short with the zero, against the run over the inert chunk, sums and state bit for bit: 1 980 runs per type and value set, 0 differ; without the zero they differ (135 runs with IEEE subnormals, products below the subnormals; 8 and 135 under flush-to-zero), so the case can fail |
 | `test_string_layout` (5 new cases; the segments case rewritten) | [accessors] (3): the mixed scene in three storages (arena strings, runs, the per-bank path on the layout), double and float: every per-mode accessor bit for bit after configuration and every 97 steps to step 6 500; T3 audited every step, the three storages' balance records bit for bit (worst per-step error 1.1e-15 in double, T3's limit 1e-9; 8.6e-8 in float, the bound 1e-6); the state round trip (read and written back unchanged; written values read back exactly and 2 000 steps bit for bit; zeros of both signs and subnormals: the per-bank path bit for bit, the runs up to zero signs, question 6). [blocks]: a layout string's own bank against an arena bank at every tail length for one to four ports, from (+0, -0) states with other zero signs, small values and subnormals, IEEE and flush-to-zero, double and float: 2 304 steps per section, 0 differ. [padding]: under flush-to-zero a padded segment's end flows are never -0 and an unpadded one's are where `fmadd` fuses (672 checks fail without the zero). The segments case: 64-byte blocks, consecutive, inert padding in every block column, 4-slot padding, mixed port counts |
 | `test_modal_bank [blocks]` (new) | a bank on blocked caller storage against an arena bank, bit for bit over 600 steps, audited steps included; the gaps stay poisoned; too many ports, a bad stride, a gap too large and a short span refused |
 | `simd_guard` | 216/216 at Apple clang 21 -O2 (dev) and -O3 (release, release-float), LLVM 23 -O2 (the rtsan job), GCC 16 (the gcc job) and x86-64 SSE2; the universal job checks both slices, 432/432 (x86_64 at SSE2, arm64) |
-| ctest (dev) | 472/472 (461 at e1d1bd1, + the 11 new cases), before every commit |
-| pytest | 548 passed, 2 skipped (as at e1d1bd1), before every commit |
+| ctest (dev) | 472/472 (461 at 144126d, + the 11 new cases), before every commit |
+| pytest | 548 passed, 2 skipped (as at 144126d), before every commit |
 | GCC 16 (`test_simd`, not an exact-sign build) | every value; in one of [blocks]' three value sets 4 of 17 382 double runs differ only in a zero's sign (counted and warned; P5a's question 2 (a)'s kind) |
 
-**Local CI** (`scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint universal` at 51fac48, the
+**Local CI** (`scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint universal` at 2e0f93b, the
 Level-0 part's code, each job in its own build tree; logs in `build/ci-*.log`; every job passed
 the first time, so nothing needed fixing)
 
@@ -9936,13 +9944,13 @@ the first time, so nothing needed fixing)
 | tsan (LLVM 23, the tsan label) | pass: 11/11 in 568 s (T4_fuzz_tsan 553 s; the planted race as its expected failure) |
 | float (the float preset, BDSM_FLOAT) | pass: ctest 470/470 |
 | gcc (GCC 16, -Werror) | pass: ctest 472/472, 0 warnings |
-| lint (clang-format, ruff, clang-tidy 23) | pass; clang-tidy's 71 warnings (checks newer than CI's clang-tidy 18; none is an error) are e1d1bd1's, file by file and check by check (the same command run at e1d1bd1) |
+| lint (clang-format, ruff, clang-tidy 23) | pass; clang-tidy's 71 warnings (checks newer than CI's clang-tidy 18; none is an error) are 144126d's, file by file and check by check (the same command run at 144126d) |
 | universal (arm64 + x86_64, Release, -Werror; every test binary again under Rosetta) | pass: ctest 479/479 (arm64), `simd_guard` 432/432 (216 per slice, x86_64 at SSE2 and arm64), all 37 test binaries under Rosetta (`test_simd` at SSE2, `test_simd_avx2` at AVX2 with FMA) |
 | not run here | apple (the dev preset's ctest before every commit), python and python-float (pytest before every commit), bench (the measurements above), embedded-m7, fuzz-full, plugins, plugins-rtsan |
 
 **GitHub CI** (PR #5, 2026-12-13). Two test fixes, no engine change:
 
-- `simd_guard`'s twins (2b14441). Every x86-64 build at the SSE2 floor failed them by an
+- `simd_guard`'s twins (3cb0452). Every x86-64 build at the SSE2 floor failed them by an
   instruction or two: clang 18 and 20, and CI's AppleClang. The twins are now required only where
   the twins' type fuses its multiply-add. Only there could a compiler fold the increment's
   negation and make a zero's sign depend on its vectorization; elsewhere a difference is a note.
@@ -9961,8 +9969,8 @@ the first time, so nothing needed fixing)
     only on a window with a call or fault in every run. Linux's exact per-thread checks are
     unchanged.
 
-**The verification of 2026-12-12** (at dd2816f; `artifacts/m3/p5b/verify-p5b-r1/`, its README: its
-own harness, independent of `scripts/level0`, built unchanged against e1d1bd1 and dd2816f, hashing
+**The verification of 2026-12-12** (at e3e1b4b; `artifacts/m3/p5b/verify-p5b-r1/`, its README: its
+own harness, independent of `scripts/level0`, built unchanged against 144126d and e3e1b4b, hashing
 every value an accessor shows after every step, as raw bits and with a NaN as one value: positions,
 velocities, flows, efforts, port displacements, energies, the bank and cluster audits, contacts,
 Y0, the weights, y0, mass, stiffness, the quiet thresholds, the boundary records and the outputs;
@@ -9982,11 +9990,11 @@ telemetry digests, and 32 `BridgeKey` runs (the two-axis board's 32-port generic
 velocity, the mics, the high band, the FDN), 1 264 digests, all identical. Its mutants were caught:
 plain four-slot padding in 38 scenes (three- and four-port segments under flush-to-zero, zero signs
 only, as the table of left-out forms says) and a layout bank's tail kept scalar in 408 (zero signs
-only). The disassembly agrees with the reasons for leaving those forms out: e1d1bd1's
+only). The disassembly agrees with the reasons for leaving those forms out: 144126d's
 `ModalBank::free_loop` vectorizes its tail two-wide with a scalar remainder, as `free_loop_blocked`
 does with the same floating-point instruction counts for one to four ports; with x = +0 and v =
 -0, -(fma(c_q, x, d_k v)) is -0 and fma(-c_q, x, -d_k v) is +0. Every per-bank accessor on layout
-strings, KeyTelemetry and the BridgeKey telemetry match e1d1bd1; the state round trip is exact in
+strings, KeyTelemetry and the BridgeKey telemetry match 144126d; the state round trip is exact in
 all 9 600 layout lines of both trees, (+0, -0) states included; T3's records are identical; bdsmcore
 exposes no ModalBank, CBString, StringLayout or `set_state` (question 5). On arm64 the run kernels'
 inner mode loops (`apply_run<1-4>`, `free_run<3, 4>`, double and float) are vector with no
@@ -10014,7 +10022,7 @@ eight-port double dot block's spill at the SSE2 floor (the dot blocks above and 
    as one block", its status cell with the numbers below. **Decided** (decision 2, option (a)):
    confirmed; the 4-mode form, measured on `m3/p5b-neg` (question 13), changed no bit there but was
    slower, and is dropped. 6.3's first row reads "each kernel chunk of a segment (4 or 8 modes) as
-   one block" (8dbe0ab).
+   one block" (cc9b454).
 2. **Four-slot padding for four-port segments too, keeping the dropped chunk's zeros.** 6.3's
    second row names three-port runs; four-port segments have the same 4-mode chunk and are padded
    the same way (no string has four ports today; `test_simd [padding]`, `test_string_layout
@@ -10023,15 +10031,15 @@ eight-port double dot block's spill at the SSE2 floor (the dot blocks above and 
    x J vector adds per pass on every three- or four-port segment (6 in double at three ports),
    without a branch, and the gain below includes them. Proposed: confirm, and amend 6.3's row.
    **Decided** (decision 2): confirmed, and with decision 1 (question 12) without the dropped
-   chunk's zeros, so the adds are gone (9bbcddb). 6.3's second row now pads "each segment to its
-   kernels' chunk, four-port segments included" (8dbe0ab).
-3. **The one-vector passes of P5a's question 8 (14b6e60).** Under Apple clang 21, the shipped
+   chunk's zeros, so the adds are gone (90a1a46). 6.3's second row now pads "each segment to its
+   kernels' chunk, four-port segments included" (cc9b454).
+3. **The one-vector passes of P5a's question 8 (7231ff3).** Under Apple clang 21, the shipped
    toolchain, the block layout had already removed the spill and the change is level
    (`BM_DamperStrings/3` x1.004 [0.969-1.037], 5 rounds of the commit's before and after); under
    LLVM clang 23 at -O2 it removes the spill and gains 3.7% (`BM_DamperStrings/3`, x0.963
    [0.943-0.974], 5 rounds). Kept: it is Level 0, it helps a reference build, and it leaves register
    headroom (two vectors per pass hold 12 live vectors and the temporaries). Proposed: keep it;
-   dropping 14b6e60 alone undoes it, and c2de75c's benchmark stands on its own. **Decided**
+   dropping 7231ff3 alone undoes it, and 934e918's benchmark stands on its own. **Decided**
    (decision 4): kept.
 4. **The negated columns, and the two forms left out with them, as one Level-1 step of signed
    zeros.** P5a's question 2 proposed (b) with P5b's negated columns; they change the reference
@@ -10042,13 +10050,13 @@ eight-port double dot block's spill at the SSE2 floor (the dot blocks above and 
    must reach the free sums without an effort, and the next free sums, too (`test_simd [padding]`
    and the padding harness show it). **Decided** (decision 1): the negated columns approved as
    Level 1, signed zeros only, with plain four-slot padding (question 12), which drops the zero;
-   the 4-mode blocks dropped (question 13). Merged in fc5f69d.
+   the 4-mode blocks dropped (question 13). Merged in 7f78091.
 5. **The bindings' state round trip** (6.3's list). bdsmcore exposes keys (`StringKey`, `BridgeKey`,
    `KeyChord`), whose strings are arena strings, and no per-mode state, so no binding reaches a
    layout string. A C++ round trip through the same accessors stands in (`test_string_layout
    [accessors]`). Exposing layout strings or mode state to Python would be new API, for the toolkit
    ADR. Proposed: leave it there. **Decided** (decision 4): the C++ round trip stands in.
-6. **A negative zero written by `set_state`** (the same at e1d1bd1). From such a state the run path
+6. **A negative zero written by `set_state`** (the same at 144126d). From such a state the run path
    and the per-bank path differ in the sign of an exactly zero free increment, values equal (the
    padded chunk negates; the bank's scalar tail folds the negation): one zero sign per step on the
    mixed scene. `string_layout.hpp`'s bit-identity paragraph now says so, and no longer claims that
@@ -10065,9 +10073,9 @@ eight-port double dot block's spill at the SSE2 floor (the dot blocks above and 
    `b3/digest/layout_real_modes.py`), so a change to a hooked call site needs all three, in that
    order. Proposed: fix both in `digests.py`, and move the generators into `scripts/level0`, before
    P3 changes the call sites. **Decided** (decision 4): as proposed, before P3. **Landed**:
-   0c8ff15 and 00164f3 ("Question 7 on this branch").
+   3b7d012 and 92f0dfd ("Question 7 on this branch").
 8. **About 1-3% on A6's damped sub-stepped key and the small arena banks.** The arena path runs
-   e1d1bd1's kernels, with one predictable branch per bank call (contiguous or blocked) and the
+   144126d's kernels, with one predictable branch per bank call (contiguous or blocked) and the
    accessors' choice once per loop. `BM_DampedSubsteppedKey/43/2/0` (idle, dampers engaged) is x1.011
    [1.003-1.034] in the focused 10-round A/B (x1.018 [1.006-1.045] in float, 7 rounds), its lift
    commits (mode 3: one host update re-preparing the key's six strings) x1.020-1.032 and /60/2/0
@@ -10079,13 +10087,13 @@ eight-port double dot block's spill at the SSE2 floor (the dot blocks above and 
    x1.012 [1.006-1.042]. Proposed: accept it; look again if P3's profile of the fast clusters points
    there. **Decided** (decision 4): accepted.
 9. **`BM_StrikeMove/0`, a strike point moved through the commit hook, is 20% slower** (the only
-   benchmark above `compare.py`'s 15%: +24.9% against the baseline; against e1d1bd1, 8 rounds, 0.227
+   benchmark above `compare.py`'s 15%: +24.9% against the baseline; against 144126d, 8 rounds, 0.227
    to 0.275 µs per update, x1.204 [1.188-1.218]; `/1`, with contacts, x1.022; the verification's 7
    rounds: x1.213 [1.168-1.278] and x1.043 [0.955-1.075]). Its strings are
    StringLayout strings, now on blocks, so the hook's re-prepare takes the strided paths: the Y0
    sums of `ModalBank::prepare()` in `with_modes`' general form, and `recompute_flows()`'s strided
    form, `column_dot` out of line, which reads each mode through the accessor (sampled: `column_dot`
-   16% of the time, where e1d1bd1's `recompute_flows()`, its `simd::dot` inline, took 8%, and
+   16% of the time, where 144126d's `recompute_flows()`, its `simd::dot` inline, took 8%, and
    `prepare()` 29% against 24%: together about the 48 ns). It is one update at the control rate, not
    the per-sample path; the same strided `recompute_flows()` also runs at the host rate for a layout
    string in an A6 group (`substep_idle_commit`), which only the tests build today and no benchmark
@@ -10093,8 +10101,8 @@ eight-port double dot block's spill at the SSE2 floor (the dot blocks above and 
    modes are contiguous, so a chunk of 8 is one of `simd::dot`'s lane vectors, and two chunks of 4
    make one), the same lanes and order and so Level 0, as its own small step with numbers before and
    after. **Decided** (decision 3): fix it now, as proposed, as a Level-0 step. **Landed**:
-   50adb12, with 69ccc64's benchmark of the A6 idle step ("Decision 3 on this branch"): Level 0
-   against 1ff8298; x0.84 against 1ff8298's code, x0.997-1.012 against e1d1bd1 (float
+   9ef9192, with d0bbeda's benchmark of the A6 idle step ("Decision 3 on this branch"): Level 0
+   against ef27e6c; x0.84 against ef27e6c's code, x0.997-1.012 against 144126d (float
    x1.036-1.046).
 10. **The eight-port double dot block spills at x86-64's SSE2 floor** (the verification's finding;
     `artifacts/m3/p5b/sse2-dot/`). A port's four double lanes are two SSE2 vectors, so the block's
@@ -10103,7 +10111,7 @@ eight-port double dot block's spill at the SSE2 floor (the dot blocks above and 
     register copies, 71 instructions per chunk of eight ports, where the four-port block takes 31
     per chunk of four and no stack access. Float's eight-port block, the blocks of one to seven
     ports and AVX2's (a port's four doubles in one f64x4: eight `vfmadd231pd` per chunk) do not
-    spill; the three-port run loops spill at the SSE2 floor in e1d1bd1 as here. Not measured: this
+    spill; the three-port run loops spill at the SSE2 floor in 144126d as here. Not measured: this
     Mac runs x86 code under Rosetta only. llvm-mca (LLVM 23) estimates, per chunk of eight ports:
     two four-port blocks 16.0 cycles on every core, bound by SSE2's separate multiplies and adds;
     the eight-port block the same 16.0 on Ice Lake, but 19.0 on cores that allocate four
@@ -10123,16 +10131,16 @@ eight-port double dot block's spill at the SSE2 floor (the dot blocks above and 
     backend.
 
 **The negated columns and plain four-slot padding (Level 1, signed zeros only), approved on
-2026-12-13** (built on `m3/p5b-neg` from `m3/p5b` at c204201, PR #6, and merged here as fc5f69d;
+2026-12-13** (built on `m3/p5b-neg` from `m3/p5b` at 3757aa2, PR #6, and merged here as 7f78091;
 evidence in `artifacts/m3/p5b/neg/`, `notes.md` first, and the verifications' folders, copied from
 that worktree). Three code commits answered P5a's question 2 (b) and this entry's question 4, each
-its own decision: 1582418 (the negated columns) and 9bbcddb (the table of forms' third row),
-approved (decision 1), and 4d7034c (its second row), measured and dropped (decision 2; reverted
-in 952ddc5). `scripts/level0` gained a sum that hashes every zero as +0 (0d86ea2, d945e10). In
+its own decision: c60e95d (the negated columns) and 90a1a46 (the table of forms' third row),
+approved (decision 1), and 1c27641 (its second row), measured and dropped (decision 2; reverted
+in dfccf6e). `scripts/level0` gained a sum that hashes every zero as +0 (d042b3f, a8f24cb). In
 every build checked every value stays bit for bit `m3/p5b`'s, a NaN compared as a NaN; only the
 signs of exact zeros change, which ADR-0003 2.1 counts as Level 1.
 
-- **The negated columns** (1582418; 6.3's third row). ModalBank stores ncq = -c_q and ndk =
+- **The negated columns** (c60e95d; 6.3's third row). ModalBank stores ncq = -c_q and ndk =
   -delta, and so do the one-port elements; a zero coefficient (an unset mode, StringLayout's
   padding) is stored as -0. Every kernel computes the free increment as fmadd(ncq, q + h v, ndk
   v), with no result negated: `mode_kernels.hpp`'s increment (vectors and scalar tails), the
@@ -10158,7 +10166,7 @@ signs of exact zeros change, which ADR-0003 2.1 counts as Level 1.
     turns an end flow of -0 from underflowed products +0").
   - An inert slot's increment stays -0 without an effort (fmadd(-0, +0, -0 x +0)), so the dropped
     chunk's zero works as before (question 4).
-- **Four-slot padding without the dropped chunk's zero** (9bbcddb; the table's third row). A run's
+- **Four-slot padding without the dropped chunk's zero** (90a1a46; the table's third row). A run's
   sums become those of its segment padded to the kernels' chunk. A lane of -0 (an underflowed
   product, or a flushed one under flush-to-zero) stays -0 where eight-slot padding's inert chunk
   turned it +0. Removed: `take_dropped`, the kernels' `dropped` argument, `inert_chunk_zero` and
@@ -10166,23 +10174,23 @@ signs of exact zeros change, which ADR-0003 2.1 counts as Level 1.
   build; `test_simd [padding]` counts 135 of 1 980 runs per type that differ in a zero's sign
   alone with products below the subnormals, 8 with flushed ones. It costs and gains nothing
   measurable.
-- **Four-mode blocks for every port count** (4d7034c; the table's second row, 6.3's first row as
+- **Four-mode blocks for every port count** (1c27641; the table's second row, 6.3's first row as
   worded). A one- or two-port chunk of eight modes becomes two blocks. No vector crosses a block
   (AVX2's eight floats of such a chunk become two vectors of four), and a tail that spans two
   blocks takes each mode's offset. With the negated columns it changes no bit, not even a zero's
   sign. It is slower, though: x1.02-1.04 in double and x1.04-1.06 in float on the layout runs of
   one- and two-port strings. The standalone kernels compile to the same instructions, so the cost
   lies in the code inlined into the runs; it was not isolated. This is the measurement question 1
-  lacked; on it you dropped the form (decision 2, option (a)), and 952ddc5 reverts it ("Your
+  lacked; on it you dropped the form (decision 2, option (a)), and dfccf6e reverts it ("Your
   decisions" above has the revert's before and after).
 
 **Values and zero signs, per build** (`artifacts/m3/p5b/neg/tools/l0_tree.sh`, `l0_matrix.sh`; records
 in `level0/<build>/`). Each tree is exported, `scripts/level0`'s hook applied, the suite built in
 double and in float and every ctest test run in its own process. Each test's kernel passes are
 hashed three ways: every bit; a NaN as one value; and a NaN as one value with every zero as +0,
-the zero told by its bits (d945e10: under flush-to-zero x == 0 holds for a subnormal too). The
-table compares `m3/p5b` with the branch's code head (4d7034c) over the 467 tests both have (3
-renamed, 4 added); in the reference builds 4d7034c changes no bit, so there the counts are this
+the zero told by its bits (a8f24cb: under flush-to-zero x == 0 holds for a subnormal too). The
+table compares `m3/p5b` with the branch's code head (1c27641) over the 467 tests both have (3
+renamed, 4 added); in the reference builds 1c27641 changes no bit, so there the counts are this
 branch's head's too ("Your decisions" above). Over the tests all three trees share, the negated
 columns alone give the same counts in every build: the padding and the blocks change no test
 digest, but for one test's NaN bits under GCC 16. The suite's flush-to-zero sections and its IEEE
@@ -10251,9 +10259,9 @@ the stored negation (`test_modal_bank`, the sub-stepping tests); the generic inc
 elements' negated (`test_modal_bank`, `test_board_standin`, `test_high_band`); a blocked vector's
 offset in its block, and a two-block tail taken as one (`test_simd`, `test_string_layout`). The
 asan job's build (LLVM 23, ASan and UBSan, Debug) ran the eleven affected test binaries at
-4d7034c: all pass, no report.
+1c27641: all pass, no report.
 
-**The verification of 2026-12-13** (round 1, at 1af71dd; `artifacts/m3/p5b/verify-neg-r1/`, its
+**The verification of 2026-12-13** (round 1, at 822a4d4; `artifacts/m3/p5b/verify-neg-r1/`, its
 notes.md): its own harness (11 080 scenes per build, double and float, IEEE and flush-to-zero) on
 nine builds, `m3/p5b` against this branch: no value differs anywhere; the zero-sign counts, the
 benchmarks and the hot loops' code reproduce. No code defect; two wording defects, fixed here
@@ -10266,7 +10274,7 @@ benchmarks and the hot loops' code reproduce. No code defect; two wording defect
   one to four ports, every padded segment with a whole chunk); at the SSE2 floor (unfused) none.
   At `m3/p5b` the same scenes differ in 20 of 40 where fused (none at the SSE2 floor): also the
   three- and four-port segments of one whole chunk, whose sums it takes padded to eight slots (the
-  dropped chunk's zero; 9bbcddb's bullet). The verification's probe (one to three ports, 9 to 17
+  dropped chunk's zero; 90a1a46's bullet). The verification's probe (one to three ports, 9 to 17
   modes) differs alike in both trees.
 - A mode at rest (q = v = +0) gives an increment of -0, not +0: the proposed text for 6.3's third
   row now limits +0 to zero terms of opposite signs and exact cancellations. `test_simd` pins the
@@ -10281,12 +10289,12 @@ asan job (`scripts/ci_local.sh -j 6 asan`): 471/472, the failure UBSan's report 
 both changed binaries pass under ASan and UBSan, no report. `core/` changes comments only: in the
 dev build every binary but the two tests keeps its machine code byte for byte (`otool -t`).
 
-**Round 2** (at 30760be; `artifacts/m3/p5b/verify-neg-r2/`, its notes.md): 204 000 scene
+**Round 2** (at a4e616a; `artifacts/m3/p5b/verify-neg-r2/`, its notes.md): 204 000 scene
 comparisons of its own on seven builds, 84 bdsmcore renders and `scripts/level0/run.sh`: no value
 differs, the head's zero signs are the same on Apple clang 21 -O2 and -O3 and LLVM 23, no hot
 loop gains a spill on Apple clang, the benchmarks reproduce. No code defect; two wording defects
 in the two paragraphs above, fixed in text alone (`artifacts/m3/p5b/fix-neg-r2/`): the first
-bullet gave the head's pattern as `m3/p5b`'s (the new case, transplanted to c204201, fails there
+bullet gave the head's pattern as `m3/p5b`'s (the new case, transplanted to 3757aa2, fails there
 in exactly the four extra cases, 10 of 20 per type, fused), and the runs gave
 `test_string_layout` an AVX2 run it has no target for. It passes in a build at
 `BDSM_SIMD_LEVEL=avx2` (x86-64, Rosetta: 83 477 assertions, the new case's 16 of 40 included), as
@@ -10294,12 +10302,12 @@ in exactly the four extra cases, 10 of 20 per type, fused), and the runs gave
 moving both ways from `m3/p5b` at x86-64's SSE2 floor (17 functions up, 55 down) and under GCC 16
 (18 up, 36 down), which bears on questions 11 to 13.
 
-**Round 3 was not run** (2026-12-13). Rounds 1 and 2 found no defect in the code, only in this entry's claims and in comments (fixed in 30760be and d4ad7ca); by the verification policy only a code defect starts another round. Instead, the questions and this subsection's summary were read once more against the builder's and the verifiers' reports before the pull request.
+**Round 3 was not run** (2026-12-13). Rounds 1 and 2 found no defect in the code, only in this entry's claims and in comments (fixed in a4e616a and e578def); by the verification policy only a code defect starts another round. Instead, the questions and this subsection's summary were read once more against the builder's and the verifiers' reports before the pull request.
 
 **Local CI** (`scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint universal`, at the code
-head with d945e10; `logs/ci-*.log`): every job passes. asan 470/470 in 1 117 s, no report; rtsan
+head with a8f24cb; `logs/ci-*.log`): every job passes. asan 470/470 in 1 117 s, no report; rtsan
 471/471, no warning (-Wfunction-effects, -Werror); tsan 11/11; float 471/471; gcc 473/473, no
-warning; lint passes, clang-tidy 23's notes 73 (P5b's 71 and two on 4d7034c's new comparisons,
+warning; lint passes, clang-tidy 23's notes 73 (P5b's 71 and two on 1c27641's new comparisons,
 modernize-use-integer-sign-comparison, of which the tree holds 12 more); universal 480/480 and
 every test binary again under Rosetta, `test_simd_avx2`'s exact comparison included.
 
@@ -10309,13 +10317,13 @@ the three-port damper strings and the typical scene (DamperTypical/0 x0.994, /2 
 PianoScaleCluster/230/48 x0.987; ModalBank/300/16, the generic path, x0.971), within the rounds'
 spread for many. The padding: level (x0.98-1.01). The four-mode blocks: above.
 
-**ADR-0003's wording, approved on 2026-12-13** (applied in 8dbe0ab, with a note after 6.3's table
+**ADR-0003's wording, approved on 2026-12-13** (applied in cc9b454, with a note after 6.3's table
 that gives your words and what the amendment records). The ADR departs from the drafted text in:
 four-slot padding named in 2.1 and 6.3's heading (decision 1 approved it as Level 1 and the second
 row's status says so); ": 6.3" at the end of 2.1's parenthesis; "(Level 1, approved on 2026-12-13)"
 after the second row's status (decision 1); the second row's Change cell in decision 2's wording;
 P5b's in-place numbers in the Measured cells (the second row's about −1% on three-port strings, with
-eb7320f, and level without the inert chunk's zero, where the draft had "level"; the third row's
+8fb2e1d, and level without the inert chunk's zero, where the draft had "level"; the third row's
 x0.95-1.01, the draft's, marked "(P5b)"); in the first row's status, "(`across_bench`,
 `aosoa_bench`)" kept and "P5b's digests" added; the zeros typeset as math. Each is listed in
 "Decisions 1 and 2 on this branch" above. The text as drafted:
@@ -10329,33 +10337,33 @@ x0.95-1.01, the draft's, marked "(P5b)"); in the first row's status, "(`across_b
   every build, where kernels that negate a result gave -0 in their vector loops (a mode at rest
   still gives -0, as before) (Level 1, approved on 2026-12-13)"; measured in place, in double,
   x0.95-1.01.
-- With 9bbcddb, the second row: status "counted, not run" becomes "bit-identical up to the sign of
+- With 90a1a46, the second row: status "counted, not run" becomes "bit-identical up to the sign of
   zero: a lane sum of -0 keeps its sign where eight-slot padding's inert chunk made it +0"; level.
-- Without 4d7034c (decision 2), the first row: "each kernel chunk of a segment (4 or 8 modes) as one
+- Without 1c27641 (decision 2), the first row: "each kernel chunk of a segment (4 or 8 modes) as one
   block", as question 1 proposes; status "bit-identical; 4-mode blocks for one and two ports
   measured x1.02-1.06 slower (P5b's candidate)".
 
 **Questions** (decided on 2026-12-13)
-11. **The negated columns (1582418).** Proposed: approve as a Level-1 change of signed zeros: every
+11. **The negated columns (c60e95d).** Proposed: approve as a Level-1 change of signed zeros: every
     value unchanged, every zero's sign then the source's in every build, `test_simd` exact in
     every build, and the run and per-bank paths in agreement from states with negative zeros
     (questions 4 and 6; where a lane sum is -0 the run path's padding still makes it +0, IEEE or
-    flush-to-zero, as at `m3/p5b`). **Decided** (decision 1): approved; merged in fc5f69d.
-12. **Four-slot padding without the dropped zero (9bbcddb).** Proposed: approve. It removes a
+    flush-to-zero, as at `m3/p5b`). **Decided** (decision 1): approved; merged in 7f78091.
+12. **Four-slot padding without the dropped zero (90a1a46).** Proposed: approve. It removes a
     mechanism that existed only to keep eight-slot padding's zero signs, and costs nothing.
-    **Decided** (decision 1): approved; merged in fc5f69d.
-13. **Four-mode blocks (4d7034c).** Proposed: drop it (a revert) and amend 6.3's first row as
+    **Decided** (decision 1): approved; merged in 7f78091.
+13. **Four-mode blocks (1c27641).** Proposed: drop it (a revert) and amend 6.3's first row as
     question 1 proposes, since it is slower and changes no bit. **Decided** (decision 2, option
-    (a)): dropped, reverted in 952ddc5; 6.3's first row amended as question 1 proposed (8dbe0ab).
+    (a)): dropped, reverted in dfccf6e; 6.3's first row amended as question 1 proposed (cc9b454).
 
 Renders to listen to: none new (every render identical in every bit at each step).
 
-### P5a: the SIMD layer and the string kernels written for double (ADR-0003 P5) — merged as 190be64 (PR #4)
+### P5a: the SIMD layer and the string kernels written for double (ADR-0003 P5) — merged as 7d93a24 (PR #4)
 
-Branch `m3/p5a` from `milestone/m3` at aa0e92b (the double baseline), the engine's first step by
-open question 26: 4b1877f (the layer), 4bd70d7 (the string kernels written with it), 12dee48
-(`scripts/level0`, the digest check), 141d50b (the verification's third round: universal builds'
-flags, the sign of an exact zero stated), 97b4be3 (clang-tidy 23's notes), this entry, and the
+Branch `m3/p5a` from `milestone/m3` at 3fe3721 (the double baseline), the engine's first step by
+open question 26: 2db5c27 (the layer), 8f44b64 (the string kernels written with it), 2161ff0
+(`scripts/level0`, the digest check), 56e2891 (the verification's third round: universal builds'
+flags, the sign of an exact zero stated), ba4ac60 (clang-tidy 23's notes), this entry, and the
 fixes of the three verifications of 2026-12-12 (below). ADR-0003 6.2 designs the layer, and its 9.1,
 amended on 2026-12-11, puts P5 first. This is P5's first half: the layer, and the string kernels
 the audio path runs, written for double and run through the same code in float. 6.3's layout and
@@ -10429,7 +10437,7 @@ verifications).
   the build's level. CI does not build the whole suite at `BDSM_SIMD_LEVEL=avx2` (question 4).
 
 **Level 0: the evidence** (`scripts/level0/`: `kernel_digest.patch` adds a hook at the kernels'
-call sites in StringLayout and ModalBank, which read the same at aa0e92b and now; `digests.py` runs
+call sites in StringLayout and ModalBank, which read the same at 3fe3721 and now; `digests.py` runs
 and compares; `run.sh BASE WORKDIR` does both trees; outputs in `artifacts/p5a/level0/`, and with
 the raw sums in `artifacts/p5a/level0-nan/`). Every check compares a NaN as a NaN and every other
 bit exactly, signed zeros included; the second finding below says why a NaN's own bits are not
@@ -10437,9 +10445,9 @@ held.
 
 | Check | Scope | Result |
 | --- | --- | --- |
-| Every test scene | `run.sh aa0e92b`: every ctest test (444; `fuzz-full` left out, as the presets do) in its own process, built with the hook (each kernel pass's written state and flows hashed, a NaN as one value, signed zeros apart; since the second verification also every bit, the raw sum), in double and in the float configuration (`BDSM_FLOAT`) | double: 236 tests run string kernels, 506 205 444 passes, all 444 digests identical; float: 506 888 962 passes, all 444 identical; aa0e92b against itself identical (deterministic). Run again with the raw sums (`level0-nan/`): the same, and in raw bits one test differs, in its NaNs only, in double and in float (`test_string_layout`'s non-finite case; the second finding below) |
+| Every test scene | `run.sh 3fe3721`: every ctest test (444; `fuzz-full` left out, as the presets do) in its own process, built with the hook (each kernel pass's written state and flows hashed, a NaN as one value, signed zeros apart; since the second verification also every bit, the raw sum), in double and in the float configuration (`BDSM_FLOAT`) | double: 236 tests run string kernels, 506 205 444 passes, all 444 digests identical; float: 506 888 962 passes, all 444 identical; 3fe3721 against itself identical (deterministic). Run again with the raw sums (`level0-nan/`): the same, and in raw bits one test differs, in its NaNs only, in double and in float (`test_string_layout`'s non-finite case; the second finding below) |
 | Every render scene | `run.sh`'s renders: bdsmcore without the hook (Release), every scene in `scenes/` in double and float, the MIDI scenes with T19's typical and dense files; SHA-256 of the output and of every telemetry array | 16 renders identical (string_key A0, C4 and C7, the last an A6 sub-stepped key; C4 with both MIDI files; silence); `piano.json` raises the same "cannot render a piano yet" in both |
-| Kernels against the frozen scalar kernels | `test_simd`: each kernel against `tests/cpp/legacy_mode_kernels.hpp` (aa0e92b's kernels, namespace renamed) and against its own width-1 instantiation: every port count, effort combination, tail (N 0-27, 37, 48, 95-97; padded 0-6 and 12 chunks) and pass count, audited and not, 6 steps each, on random state, then subnormal and signed-zero state, then the same under flush-to-zero | 18 924 runs per type and setting, 0 differ (Apple clang 21 -O2 and -O3; AVX2 with FMA under Rosetta) |
+| Kernels against the frozen scalar kernels | `test_simd`: each kernel against `tests/cpp/legacy_mode_kernels.hpp` (3fe3721's kernels, namespace renamed) and against its own width-1 instantiation: every port count, effort combination, tail (N 0-27, 37, 48, 95-97; padded 0-6 and 12 chunks) and pass count, audited and not, 6 steps each, on random state, then subnormal and signed-zero state, then the same under flush-to-zero | 18 924 runs per type and setting, 0 differ (Apple clang 21 -O2 and -O3; AVX2 with FMA under Rosetta) |
 | AVX2 against scalar, every test scene | x86-64 under Rosetta, the macOS SDK fusing (`kFastFma` true): the whole suite with the hook at `BDSM_SIMD_LEVEL=avx2` against the same source at `scalar` with `-mavx2 -mfma` | 449 tests each in double and float (505 341 346 and 506 025 072 passes): every digest and exit status identical |
 | Mutants | changes to the layer and the kernels: each tree reordered (f64x2, f32x4), an unfused multiply-add, a tail lane shifted, negation as 0 - x, the passes' lanes interleaved | all six fail `test_simd` (a seventh was equivalent: `a + b + (c + d)` is the same tree) |
 
@@ -10453,21 +10461,21 @@ code: clang at every optimization level (its instruction selection), GCC 16 from
 (`negfma_table.txt`). The kernels' vector loops keep the IEEE negation: in both trees' Release
 `StringLayout<double>::apply_run<3>` the vector loops negate with `fneg.2d` after the `fmla` (a
 probe with constant operands shows clang folding vector code too, so this is how these loops
-compile, not a rule). So a build's zero signs follow which loops it vectorizes, at aa0e92b as now,
+compile, not a rule). So a build's zero signs follow which loops it vectorizes, at 3fe3721 as now,
 and the two trees agree exactly where they vectorize and fold alike:
 
-| Build | aa0e92b against `m3/p5a` (a NaN as a NaN) |
+| Build | 3fe3721 against `m3/p5a` (a NaN as a NaN) |
 | --- | --- |
-| Apple clang 21 at -O2 and -O3 (RelWithDebInfo, Release: every shipped binary, bdsmcore) | identical (every digest above, and the verifications'): aa0e92b's loops were vectorized where the layer writes vectors, and the scalar tails fold in both |
+| Apple clang 21 at -O2 and -O3 (RelWithDebInfo, Release: every shipped binary, bdsmcore) | identical (every digest above, and the verifications'): 3fe3721's loops were vectorized where the layer writes vectors, and the scalar tails fold in both |
 | LLVM clang 23 at -O2 (the rtsan job) | identical (the second verification's digests); `test_simd`: every bit, no run differs in sign |
 | GCC 16 at -O3 | identical (the verification's digests); `test_simd`: no run differs in sign |
 | GCC 16 at -O0 | `test_simd`: no run differs in sign, double and float (GCC negates IEEE in scalar and vector code); no scene digests |
 | x86-64 at the SSE2 floor (nothing fuses); the scalar backend against NEON | identical (the verification's digests) |
-| arm64 GCC 16 at -O2 (the gcc job's RelWithDebInfo) and -O1 | exact zeros change sign, values identical (at -O2 in whole scenes, below; at -O1 in `test_simd`): aa0e92b's four-lane (three- and four-port) loops stayed scalar and folded (+0) where the layer's vectors negate (-0) |
-| clang at -O0 (Apple clang 21 and LLVM 23; the asan job's Debug build) | the same: aa0e92b's scalar code folds, the layer's vectors do not |
-| clang at -O1 and -Os (Apple clang 21; LLVM 23 at -O1; MinSizeRel is -Os; no preset or job builds them) | the same, values identical (the third verification): aa0e92b's scalar kernels are not vectorized where the layer's are. In whole scenes (Apple clang 21) 215 of 1 222 at -O1 and 152 at -Os, direct ModalBank passes, ordinary struck A6 StringKeys (note 105, K = 5, unison 3: 786 against 792 negative zeros) and StringLayout runs from zero states among them, where none of 9 304 differ at -O2 and -O3; `test_simd`'s sign-only runs of 18 924 (double and float with IEEE subnormals, then both under flush-to-zero): -O1 226, 226, 348 and 360 (LLVM 23 the same), -Os 216, 216, 360 and 384 |
+| arm64 GCC 16 at -O2 (the gcc job's RelWithDebInfo) and -O1 | exact zeros change sign, values identical (at -O2 in whole scenes, below; at -O1 in `test_simd`): 3fe3721's four-lane (three- and four-port) loops stayed scalar and folded (+0) where the layer's vectors negate (-0) |
+| clang at -O0 (Apple clang 21 and LLVM 23; the asan job's Debug build) | the same: 3fe3721's scalar code folds, the layer's vectors do not |
+| clang at -O1 and -Os (Apple clang 21; LLVM 23 at -O1; MinSizeRel is -Os; no preset or job builds them) | the same, values identical (the third verification): 3fe3721's scalar kernels are not vectorized where the layer's are. In whole scenes (Apple clang 21) 215 of 1 222 at -O1 and 152 at -Os, direct ModalBank passes, ordinary struck A6 StringKeys (note 105, K = 5, unison 3: 786 against 792 negative zeros) and StringLayout runs from zero states among them, where none of 9 304 differ at -O2 and -O3; `test_simd`'s sign-only runs of 18 924 (double and float with IEEE subnormals, then both under flush-to-zero): -O1 226, 226, 348 and 360 (LLVM 23 the same), -Os 216, 216, 360 and 384 |
 
-In whole scenes (the verification's own harness against aa0e92b, GCC 16 at -O2: digests of every
+In whole scenes (the verification's own harness against 3fe3721, GCC 16 at -O2: digests of every
 mode's q and v, the port flows, the energies and the outputs after every step, signed zeros and NaN
 payloads as raw bits): T4 with sub-stepped keys and natural dynamics, 1 of 100 scenes in double
 (seed 0x5ac5e03e: 14 226 against 14 232 negative zeros hashed), 1 of 100 in float (0xf1bb5045) and 1
@@ -10480,7 +10488,7 @@ clang -O0 446 of 3 052 (`verify-r2/digests/cmp-gcc2.txt`, `cmp-o0.txt`). At the 
 `test_simd` counts the same, on its special inputs: 216-396 of 18 924 runs at GCC 16 -O2, 226-360 at
 -O1, 480 and 744 in double at LLVM 23 -O0 (the asan preset), 226-360 at clang -O1 and 216-384 at
 clang -Os (the table), none at GCC 16 -O0 and -O3 (`verify-r1/test_simd-gcc/`). No source form
-restores aa0e92b's GCC -O2 signs without changing GCC -O3's and clang's: they followed GCC's choice
+restores 3fe3721's GCC -O2 signs without changing GCC -O3's and clang's: they followed GCC's choice
 of which loops to vectorize. ADR-0003 2.1 counts a -0 where today has +0 as a failure, and its 2.6
 makes the compiler and the flags part of the platform, so merging P5a is a Level-1 change of signed
 zeros on those builds, which you approved on 2026-12-12: question 2 (a). `test_simd` requires every bit where
@@ -10497,7 +10505,7 @@ suites stay exact under GCC (test_string_layout 66 709 assertions).
 **A second finding: a NaN's sign bit follows the code around it, in every optimized build** (the
 second verification of 2026-12-12, `artifacts/p5a/verify-r2/`; reproduced by `scripts/level0`'s
 raw sums, below). After a non-finite effort, the NaNs a scene holds (mode positions and
-velocities, port flows, bank states) differ in their sign bit between aa0e92b and this branch: the
+velocities, port flows, bank states) differ in their sign bit between 3fe3721 and this branch: the
 default NaN 0x7ff8000000000000 against 0xfff8000000000000, in both directions, on StringLayout's
 run path and on the per-bank path, in double and in float, with IEEE subnormals and under
 flush-to-zero. Every finite value and every zero's sign stays identical (the digests that hash a
@@ -10520,7 +10528,7 @@ effort at step 1500, differs from step 1501: `dump2-base.txt`, `dump2-head.txt`)
 it: its hook hashed a NaN as one value. It now hashes every pass twice, a NaN as one value and
 every bit (the raw sum), and `digests.py compare` lists the tests whose NaN bits alone differ apart
 from every other difference (`--nan-bits` fails on them; `tests/python/test_level0.py`, whose four
-cases failed against the comparison before). Run again against aa0e92b (Apple clang 21,
+cases failed against the comparison before). Run again against 3fe3721 (Apple clang 21,
 RelWithDebInfo; `artifacts/p5a/level0-nan/`), it finds the change in the suite too: of the 444
 test digests, every one is identical with a NaN as one value, and one differs in its NaN bits, in
 double and in float alike: `test_string_layout`'s non-finite case ("a non-finite effort leaves no
@@ -10531,7 +10539,7 @@ compare bits, while no source form holds a NaN's sign bit, so a NaN can only be 
 as every Level 0 check here does (`test_string_layout`'s `same_bits_or_nan`, `test_simd`'s
 `same`, `scripts/level0`): decided on 2026-12-12 as question 2 (c), now a note in ADR-0003 2.1.
 
-**Benchmarks** (release preset; 7 interleaved rounds of four builds, aa0e92b and `m3/p5a`, each
+**Benchmarks** (release preset; 7 interleaved rounds of four builds, 3fe3721 and `m3/p5a`, each
 in double and in the float configuration, the order rotating; 1-minute load 2.6-5.9, 26 of the 28
 runs below 4.2; real time min / median, and the after/before ratio within each round, median
 [range]; `artifacts/p5a/bench/`)
@@ -10577,14 +10585,14 @@ runs below 4.2; real time min / median, and the after/before ratio within each r
 | `test_simd_avx2` (x86-64) | the universal job's x86_64 slice under Rosetta: backend avx2 with FMA, the same checks, 18 924 kernel runs per type and setting, 0 differ in value or sign |
 | `simd_guard` (new) | 76/76 kernels on NEON (Apple clang 21 at -O2; LLVM 23 under rtsan) and on x86-64 AVX2 (Rosetta); the universal job checks both slices, 152/152 (x86_64 at SSE2, arm64 NEON) |
 | `simd_level_flags` (new, `cmake -P tests/cpp/check_simd_level.cmake`) | `bdsm_avx2_flags` on nine configurations: no x86-64 target (an arm64 Mac with no architectures set, its arm64 slice only, Linux aarch64, the Cortex-M7) gives no flags, so `BDSM_SIMD_LEVEL=avx2` stops at configure; x86-64 only (an Intel Mac, an arm64 Mac's x86_64 slice, Linux x86_64) the plain flags; a universal build option groups for its x86_64 slice. Against the old rule it failed three. Configured for real: avx2 on this Mac stops at configure (it compiled -mavx2 for arm64 before); avx2 with `CMAKE_OSX_ARCHITECTURES` x86_64 and with arm64;x86_64, and the native universal build's `test_simd_avx2`, get the flags they had |
-| ctest (dev) | 452/452 (446 at aa0e92b, + `test_simd`'s 4 cases, `simd_guard` and `simd_level_flags`) |
-| pytest | 548 passed, 2 skipped (543 at aa0e92b, + `test_level0.py`'s 5 cases) |
-| `test_level0.py` (new) | `scripts/level0/digests.py compare`: a difference in the raw sum alone is listed as NaN bits only and passes, and fails with `--nan-bits`; a difference of a sum or an exit status fails; identical records pass every bit; a digest written without a raw sum compares its sum; a key in one file only fails, a key the second file adds passing only with `--allow-added` (run.sh's base against the working tree), both listed. The first four failed against the comparison before the second verification's fix, the fifth against f66f04e's |
-| The whole suite at x86-64 AVX2 with FMA (Rosetta, `BDSM_SIMD_LEVEL=avx2`) | 442/449: the 7 failures (test_bridge 4, test_wire 2, test_high_band 1; 11 assertions: `invalid_board_field` reports `w_vertical`, `segment_of_note`, refused inits) are aa0e92b's too, built the same way, and the AVX2 and scalar backends' alike (question 3) |
+| ctest (dev) | 452/452 (446 at 3fe3721, + `test_simd`'s 4 cases, `simd_guard` and `simd_level_flags`) |
+| pytest | 548 passed, 2 skipped (543 at 3fe3721, + `test_level0.py`'s 5 cases) |
+| `test_level0.py` (new) | `scripts/level0/digests.py compare`: a difference in the raw sum alone is listed as NaN bits only and passes, and fails with `--nan-bits`; a difference of a sum or an exit status fails; identical records pass every bit; a digest written without a raw sum compares its sum; a key in one file only fails, a key the second file adds passing only with `--allow-added` (run.sh's base against the working tree), both listed. The first four failed against the comparison before the second verification's fix, the fifth against b55a4ae's |
+| The whole suite at x86-64 AVX2 with FMA (Rosetta, `BDSM_SIMD_LEVEL=avx2`) | 442/449: the 7 failures (test_bridge 4, test_wire 2, test_high_band 1; 11 assertions: `invalid_board_field` reports `w_vertical`, `segment_of_note`, refused inits) are 3fe3721's too, built the same way, and the AVX2 and scalar backends' alike (question 3) |
 | ASan + UBSan (LLVM 23, the asan preset) on test_simd, test_string_layout, test_dampers_layout, test_modal_bank, test_cluster, test_substep | pass, no sanitizer report (the verification round's sanitizer job) |
 
-**Local CI** (`scripts/ci_local.sh asan rtsan float gcc lint universal`, at 12dee48 and again at
-cabf52a, each job in its own build tree; `tsan` and `-j` are not at this base, question 6; logs in
+**Local CI** (`scripts/ci_local.sh asan rtsan float gcc lint universal`, at 2161ff0 and again at
+291cb21, each job in its own build tree; `tsan` and `-j` are not at this base, question 6; logs in
 `build/ci-*.log`)
 
 | Job | Result |
@@ -10595,10 +10603,10 @@ cabf52a, each job in its own build tree; `tsan` and `-j` are not at this base, q
 | rtsan (Homebrew LLVM 23, RealtimeSanitizer, -Werror with -Wfunction-effects) | pass: ctest 449/449; test_simd every bit at -O2 (LLVM 23 shown to vectorize and fold both kernels alike); simd_guard |
 | float (the float preset, BDSM_FLOAT) | pass: ctest 449/449 |
 | gcc (Homebrew GCC 16, -Werror) | pass: ctest 451/451; test_simd value for value |
-| lint (clang-format, ruff, clang-tidy 23) | pass at 12dee48, 141d50b and 97b4be3 (97b4be3 removes the five notes clang-tidy 23 gave the new headers) |
-| universal (arm64 + x86_64, Release, -Werror; every test binary again under Rosetta) | failed at 12dee48: CMake de-duplicated test_simd_avx2's repeated `-Xarch_x86_64` (fixed in 141d50b); pass at 141d50b: ctest 455/455 (arm64), all 35 test binaries under Rosetta (x86_64: test_simd at SSE2 without FMA, every bit; test_simd_avx2 at AVX2 with FMA, every bit), simd_guard 152/152 |
-| all six again at cabf52a, with the third verification's fixes (0faa181's gate; 1ba08e8, after it, changes a comment only) | pass. asan: ctest 449/449 in 895 s, no sanitizer report; test_simd at -O0 counted, 480 and 744 sign-only runs in double. rtsan: 450/450; test_simd every sign (`BDSM_TEST_EXACT_SIGNS`: LLVM 23 at -O2); simd_guard. float: 450/450, test_simd every sign. gcc: 452/452; test_simd counted (216, 228, 360 and 396). lint: clang-format, ruff, clang-tidy 23 (no note on the P5a headers). universal: ctest 456/456 and all 35 test binaries under Rosetta (test_simd and test_simd_avx2 at -O3, every sign) |
-| not run here | tsan (P1.1a's), apple (the dev preset's ctest ran before every commit: 449/449 at 4b1877f, then 451/451, 452/452 at cabf52a), python and python-float (pytest before every commit: 543 passed, 2 skipped, 548 at cabf52a; the renders' digests above), bench (the measurements above), embedded-m7 (no arm-none-eabi-gcc; the scalar backend compiles with GCC 16 and Apple clang), plugins, fuzz-full |
+| lint (clang-format, ruff, clang-tidy 23) | pass at 2161ff0, 56e2891 and ba4ac60 (ba4ac60 removes the five notes clang-tidy 23 gave the new headers) |
+| universal (arm64 + x86_64, Release, -Werror; every test binary again under Rosetta) | failed at 2161ff0: CMake de-duplicated test_simd_avx2's repeated `-Xarch_x86_64` (fixed in 56e2891); pass at 56e2891: ctest 455/455 (arm64), all 35 test binaries under Rosetta (x86_64: test_simd at SSE2 without FMA, every bit; test_simd_avx2 at AVX2 with FMA, every bit), simd_guard 152/152 |
+| all six again at 291cb21, with the third verification's fixes (06ab843's gate; c130896, after it, changes a comment only) | pass. asan: ctest 449/449 in 895 s, no sanitizer report; test_simd at -O0 counted, 480 and 744 sign-only runs in double. rtsan: 450/450; test_simd every sign (`BDSM_TEST_EXACT_SIGNS`: LLVM 23 at -O2); simd_guard. float: 450/450, test_simd every sign. gcc: 452/452; test_simd counted (216, 228, 360 and 396). lint: clang-format, ruff, clang-tidy 23 (no note on the P5a headers). universal: ctest 456/456 and all 35 test binaries under Rosetta (test_simd and test_simd_avx2 at -O3, every sign) |
+| not run here | tsan (P1.1a's), apple (the dev preset's ctest ran before every commit: 449/449 at 2db5c27, then 451/451, 452/452 at 291cb21), python and python-float (pytest before every commit: 543 passed, 2 skipped, 548 at 291cb21; the renders' digests above), bench (the measurements above), embedded-m7 (no arm-none-eabi-gcc; the scalar backend compiles with GCC 16 and Apple clang), plugins, fuzz-full |
 
 **Verification** (the policy of 2026-12-08: physics and numerics on used paths, adversarial
 rounds, at most three, stopping at a round with no defect). Round 1 found: the scalar backend
@@ -10608,14 +10616,14 @@ effort-carrying variant (the passes); a digest that depended on Catch2's shuffle
 sum of per-pass hashes). Round 2 found the signed-zero dependence above (test_simd failed under
 the asan preset and under GCC): the test now states it and counts it, the question goes to you.
 Round 3 (the full local CI and a reading of the changes against it) found: the universal build
-failing on CMake's de-duplication of `-Xarch_x86_64` (option groups in 141d50b); and test_simd
+failing on CMake's de-duplication of `-Xarch_x86_64` (option groups in 56e2891); and test_simd
 requiring exact signs from any optimizing clang, which CI's older AppleClang (macos-15) and
 clang-18 were not shown to give (now only where nothing fuses and on Apple clang 21 and LLVM
 clang 23; the rtsan job confirmed LLVM 23 at -O2). Both fixed and checked (universal and lint
 again, ctest and pytest); the policy's three rounds end here, the last with defects found and
 fixed rather than none.
 
-**The verification of 2026-12-12** (its own whole-engine digests against aa0e92b, 3.36 M checks of
+**The verification of 2026-12-12** (its own whole-engine digests against 3fe3721, 3.36 M checks of
 the layer per configuration, the hot kernels' assembly, five interleaved benchmark rounds;
 `artifacts/p5a/verify-r1/`) confirmed Level 0 in Apple clang 21's builds, double and float, with
 IEEE subnormals and under flush-to-zero (T4 on new seeds: 990 and 992 scenes, 100 each with
@@ -10634,7 +10642,7 @@ build's x86-64 targets, an Apple build's `CMAKE_OSX_ARCHITECTURES` or else
 at configure there; the new ctest `simd_level_flags` (`cmake -P`) checks nine configurations, three
 of which failed against the old rule.
 
-**The second verification of 2026-12-12** (at f1d8d87; `artifacts/p5a/verify-r2/`: its own harness,
+**The second verification of 2026-12-12** (at bfca1ae; `artifacts/p5a/verify-r2/`: its own harness,
 independent of `scripts/level0` and of the first, hashing every state after every step, signed zeros
 as raw bits, 6 350 digests per Apple clang build: T4 on new seeds, with and without sub-stepped
 keys; random StringLayout and per-bank scenes, some with injected signed-zero, subnormal and tiny
@@ -10656,11 +10664,11 @@ rule written out and its own pairwise tree, 0 failures (NEON with Apple clang 21
 Rosetta); the hot loops' assembly (`apply_run<3>` all-vector in double and float; question 8's spill
 confirmed); the benchmarks, five interleaved rounds within noise of the table above (DamperTypical/0
 x0.745 [0.717-0.749]), where the float BridgeKey/1's range above 1 did not reproduce (x0.984
-[0.965-0.993]); and f1d8d87's own claims (comment-only changes in `mode_kernels.hpp` and
+[0.965-0.993]); and bfca1ae's own claims (comment-only changes in `mode_kernels.hpp` and
 `test_simd.cpp`; `BDSM_SIMD_LEVEL=avx2` stops at configure on this Mac and builds `bdsm_core` with
 `-mavx2 -mfma` for x86_64).
 
-**The third verification of 2026-12-12** (at f66f04e; `artifacts/p5a/verify-r3/` in its worktree
+**The third verification of 2026-12-12** (at b55a4ae; `artifacts/p5a/verify-r3/` in its worktree
 `chk_p5a_r3`: a third harness, independent of `scripts/level0` and of the first two, hashing the
 whole state after every step as raw bits, with a NaN as one value, and as values only; 9 304 digests
 per Apple clang build pair) confirmed Level 0, a NaN compared as a NaN, at Apple clang 21 -O2 and
@@ -10678,13 +10686,13 @@ where fused and unfused differ, the tree against a hand-written one) found nothi
 compiler; the assembly and the benchmarks matched this entry (DamperTypical/0 x0.730 [0.705-0.749];
 question 8's spill). Its defect: clang at -O1 and -Os change exact zeros' signs (the table above),
 which `test_simd` did not allow in any optimized Apple clang 21 or LLVM 23 build and which this
-entry and question 2 left out (no preset, job or shipped binary is built so). Fixed in 0faa181, the
+entry and question 2 left out (no preset, job or shipped binary is built so). Fixed in 06ab843, the
 test's gate (`BDSM_TEST_EXACT_SIGNS`) and the comments ("clang at -O2 and -O3"); checked in the dev
 preset (every sign) and in `test_simd` builds at -O1 (Apple clang 21 and LLVM 23) and at -Os, which
 pass with their sign-only runs counted, and fail at -O1 as the review saw with the definition
 forced. It noted that LLVM 23's agreement at -O2 belongs to the call sites (now said in the gate's
-comment, and in `mode_kernels.hpp`'s in 1ba08e8). Its nit: `digests.py compare` passed when a test
-was missing from one file; fixed in cabf52a (`test_level0.py`'s fifth case failed before).
+comment, and in `mode_kernels.hpp`'s in c130896). Its nit: `digests.py compare` passed when a test
+was missing from one file; fixed in 291cb21 (`test_level0.py`'s fifth case failed before).
 
 **Open questions**
 
@@ -10747,7 +10755,7 @@ was missing from one file; fixed in cabf52a (`test_level0.py`'s fifth case faile
    (values unchanged), so they come to you as their own Level-1 step of signed zeros, with
    digests before and after. You approved them on 2026-12-13, with plain four-slot padding (P5b's
    decision 1).
-3. **The whole suite at x86-64 with FMA: 7 tests fail, the same at aa0e92b.** The synthetic
+3. **The whole suite at x86-64 with FMA: 7 tests fail, the same at 3fe3721.** The synthetic
    board's and the stand-in's description checks under x86's fused rounding and libm (not the
    strings'). ADR-0003 Q9's step (x86-64-v3 as the shipped floor) will meet them. Proposed: look
    at them in that step, or before it as their own fix.
@@ -10774,17 +10782,17 @@ was missing from one file; fixed in cabf52a (`test_level0.py`'s fifth case faile
 
 Renders to listen to: none new (bit-identical).
 
-### P1.1a: the per-sample region's checks per thread, the wake shim, ThreadSanitizer, the M7's FMA macros (ADR-0003 P1) — merged as 07938b4 (PR #3)
+### P1.1a: the per-sample region's checks per thread, the wake shim, ThreadSanitizer, the M7's FMA macros (ADR-0003 P1) — merged as 83d7dd8 (PR #3)
 
 ADR-0003 9.1's P1 (the exactness and measurement harness) begins with its sub-step P1.1a, as the
 P1 plan (`artifacts/m3/p1/P1-plan.md`, main checkout) words it, with 5.8's and 7.2's numbers.
-`m3/p1-1a` is cut from `m3/substep` at 241b062 (A6 final, reviewed). Tests, build presets, CI,
+`m3/p1-1a` is cut from `m3/substep` at 6ff6e80 (A6 final, reviewed). Tests, build presets, CI,
 scripts and one comment in fp.hpp: no audio-path code changes, so every build's output is
-241b062's bit for bit (Level 0) and no benchmark applies. No protected contract changes; no
+6ff6e80's bit for bit (Level 0) and no benchmark applies. No protected contract changes; no
 dependency (seccomp, task_info and getrusage are the operating systems'). Windows: nothing.
-Commits: c045e19 (ci_local.sh's -j), d186519 (the probe and T5's hook), 922be83 (ThreadSanitizer),
-fee0edc (the M7's macros and fp.hpp's comment); after the review (2026-12-11), its three findings
-fixed in one batch: 0832823 (the lifetime rule), 24e19c9 (the embedded step's list) and the
+Commits: 3688870 (ci_local.sh's -j), 6d18a65 (the probe and T5's hook), aeb2e2d (ThreadSanitizer),
+8a6db02 (the M7's macros and fp.hpp's comment); after the review (2026-12-11), its three findings
+fixed in one batch: c88ca34 (the lifetime rule), 542656e (the embedded step's list) and the
 plugin test's comment with this entry (below).
 
 - **The region probe** (tests/cpp/rt_probe.hpp, rt_probe.cpp; a test-only object library).
@@ -10867,7 +10875,7 @@ plugin test's comment with this entry (below).
   on: 11 (chord) and 9 (wired key) in the dev build, 9 and 9 in float, 7 and 6 with GCC 16, 11 and
   11 under RTSan, 51 and 51 under Debug ASan: pages of the step's code and tables that the process
   runs for the first time, which a second instance does not take again. The count follows the
-  binary's layout: with each scene alone in its process, the review read 11 and 12 on 1c268e2's dev
+  binary's layout: with each scene alone in its process, the review read 11 and 12 on 55af45e's dev
   build, and after the review's fixes 9 and 9 (3 runs each); a scene run after the other in one
   process takes 0. 5.8 touches buffers and stacks, not code (open question 1). Their cost is within
   the block's noise: block one of the ff chord took 2.15-2.40 ms in a process's first instance
@@ -10907,7 +10915,7 @@ plugin test's comment with this entry (below).
 - **Tests** (Apple clang 21 unless named, macOS 27, M2 Pro): on each commit's tree
   `ctest --preset dev` 454/454 (446 before; + 8 probe test cases; 66-69 s) and `uv run pytest` 543
   passed and 2 skipped; while building, the affected tests (`P1.1a`, `T5`) under ASan 25/25 and
-  RTSan 25/25 (Homebrew clang 23.1.7). Once, on the final tree (fee0edc's),
+  RTSan 25/25 (Homebrew clang 23.1.7). Once, on the final tree (8a6db02's),
   `scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint`: all six PASS in 36 min at load 7-11
   with other workflows running: asan 452/452, rtsan 452/452 (-Werror), tsan 10/10 (556 s, 542 s of
   it T4_fuzz_tsan; the planted race flagged), float 452/452, gcc 454/454 (Homebrew GCC 16, -Werror),
@@ -10946,7 +10954,7 @@ plugin test's comment with this entry (below).
   type) is parked until the accuracy gate's work, and P1.2-P1.4 come between engine steps, all
   before A5 runs on the parallel engine.
 
-### A6 review (2026-12-08): your twelve answers, the approved texts and the four checks before the merge — merged as 5e552aa
+### A6 review (2026-12-08): your twelve answers, the approved texts and the four checks before the merge — merged as 8ebbf03
 
 You reviewed A6 through the brief `artifacts/m3/a6-review/A6-review.md` (main checkout; its section 5
 lists twelve decisions with recommendations) and answered on 2026-12-08: "install llvm again, all
@@ -10968,7 +10976,7 @@ twelve approved, continue". Every decision is approved as recommended:
 | 12 | Two optional extras | Neither now; the group's damper tables into the key's memory looked at in A5 if memory shows up | closed (b: A5) |
 
 This round changes texts, tests and docs only: no core file changes, so every build's output is
-e2bf362's bit for bit (Level 0). No protected contract changes; no dependency.
+05a664e's bit for bit (Level 0). No protected contract changes; no dependency.
 
 - **Texts** (decisions 2, 3 and 5; ADR-0002 marks its amendments in place, ADR-0001 by a note, as
   each did before; ADR-0001's one changed sentence is amended in place and marked by that note):
@@ -10998,9 +11006,9 @@ e2bf362's bit for bit (Level 0). No protected contract changes; no dependency.
     times" (open item 2 below); a note on how such a sample is judged and reported.
   - ADR-0001 status line and section 1: the sentence that bounds the passes amended in place
     (it read "up to P_max = 4 passes"), so ADR-0002 6.10 quotes section 1 word for word and line
-    for line, as at e2bf362; a note after "Sub-stepped components" with decision 3's acceptance,
+    for line, as at 05a664e; a note after "Sub-stepped components" with decision 3's acceptance,
     marking that sentence.
-  - The texts' check (2026-12-08, on d12344c: no physics defect) found three wording points,
+  - The texts' check (2026-12-08, on 4deb076: no physics defect) found three wording points,
     fixed here: ADR-0001 had kept the old sentence with a note to read it as the new one, so
     6.10's quote no longer matched it; 6.10's note said the host is solved once more "for every
     key so found", which reads as one solve per key (one extra solve serves all keys first found
@@ -11142,11 +11150,11 @@ e2bf362's bit for bit (Level 0). No protected contract changes; no dependency.
   `substep-dampers/` with `{g2,c4,c6}_{host,k2}` and `c4_k2_ref`. They replace the worktree's
   float renders of 2026-12-06 and 2026-12-07 for listening.
 
-### A6 up to date with `milestone/m3` at 49fbec3: the double default — merged as 5e552aa
+### A6 up to date with `milestone/m3` at 4884db8: the double default — merged as 8ebbf03
 
-`m3/substep` at d4b90f2 took `milestone/m3` at 49fbec3 in this merge: the whole audio path in
-double (open question 23; the switch 80610cb, with its test conversions 8bb3aa1 and benchmark
-conversions d79230c), CI without Windows (05af404, ac776bb; open question 24), the outputs'
+`m3/substep` at f11e751 took `milestone/m3` at 4884db8 in this merge: the whole audio path in
+double (open question 23; the switch 2ef2ab9, with its test conversions 54556a2 and benchmark
+conversions 30071e3), CI without Windows (a24eeb8, 4d22c79; open question 24), the outputs'
 decision (open question 25), and ADR-0003, ADR-0004 and ADR-0005 accepted with DESIGN.md and
 ADR-0001 to ADR-0004 amended. The merge brings no algorithm into the core: its core changes are
 `config.hpp` (`sample_t` double unless `BDSM_FLOAT`), the `BDSM_FLOAT` define in core/CMakeLists.txt
@@ -11166,15 +11174,15 @@ dependency.
   beside the `BDSM_FLOAT` define), bdsmcore.cpp (A6's spec fields and `substep_count` /
   `substep_error_db` beside the F and D classes), engine.py and both schema copies (`substeps`
   beside the precision default "double"), ADR-0001 (A6's section 1 paragraph beside ADR-0005's
-  notes), test_realtime.cpp and test_string_key.cpp (A6's cases beside 8bb3aa1's conversions).
+  notes), test_realtime.cpp and test_string_key.cpp (A6's cases beside 54556a2's conversions).
 - **Benchmarks on `bdsm::sample_t`** (bench_substep.cpp): BM_SubsteppedKey, BM_TopChordFF and
   BM_DampedSubsteppedKey build `StringKey<bdsm::sample_t>` and `KeyChord<bdsm::sample_t>`; float stays
-  in the keys' output buffers, the host's format, as d79230c left it. Their names never carried a
+  in the keys' output buffers, the host's format, as 30071e3 left it. Their names never carried a
   type, so check_counters.py (which checks none of them) and compare.py need nothing; the comments
-  drop `<float>`. bench_dampers' scene is d79230c's (`bdsm::sample_t`).
+  drop `<float>`. bench_dampers' scene is 30071e3's (`bdsm::sample_t`).
 - **Tests that hard-coded float** (tests/cpp/test_substep.cpp; an audit of every float
   instantiation in A6's five test files): four ran the audio path in float only. Each runs double
-  and float now, as 8bb3aa1 did: the idle path (no run while no contact can close, the counts
+  and float now, as 54556a2 did: the idle path (no run while no contact can close, the counts
   unchanged after the hammer is caught); the block-size invariance (blocks of 1, 13, 64 and 512
   bit for bit, in each type); the collapsed map's T1 and T6 (renamed "... in double and float32":
   over 339 modes and 135 partials, double's decay rates within 6.6e-6 of the design's and the host
@@ -11194,7 +11202,7 @@ dependency.
   with 383 Newton failures in the clusters.
 - **The selection table in double**: it was measured with the float default.
   Re-measured whole in double (MIDI 21-108 at the four rates, K = 1-8, by the generator's own
-  measurement; 116 s; `artifacts/m3/substep/merge-49fbec3/table_double.json`): every stored e(K)
+  measurement; 116 s; `artifacts/m3/substep/merge-4884db8/table_double.json`): every stored e(K)
   within 0.00053 dB (C8 at 44.1 kHz, e(1)), no row over the
   test's 0.01 dB, and the same K at every key and rate for e_tol 0.25, 0.5, 1 and 2 dB. So the
   table stays as it is. test_the_table_is_current now runs on the double bdsmcore (its docstring
@@ -11222,14 +11230,14 @@ dependency.
   attaches checked (79,897 carrying a held state; 15,724 refused as the list held the string, 3,477
   for want of room; 607 held states forgotten for room), 192,344 twins over 5.59 million host
   steps, 157,630 host-rate keys (worst 1.0e-12), T3 at most 2.7e-13, no failure and no sanitizer
-  report; the regression seeds pass (`artifacts/m3/substep/merge-49fbec3/fuzz/`). The fuzz
+  report; the regression seeds pass (`artifacts/m3/substep/merge-4884db8/fuzz/`). The fuzz
   instantiates double explicitly, so it runs the same code as before the merge.
-- **Level 0**: probes built outside CMake (`-O2 -ffp-contract=off`, Apple clang 21) against d4b90f2
+- **Level 0**: probes built outside CMake (`-O2 -ffp-contract=off`, Apple clang 21) against f11e751
   and this merge print the same digests for 176 StringKey configurations (80 undamped: G2, C4, C6,
   C7 and C8; 96 with the table's dampers: G2, C4, C6 and F6; K = 0, 1, 2 and 4, unison 1 and 3,
   two or three scenes; each rendered in float and in double: outputs, energies, audits, balance,
   failures and states), 18 KeyChord configurations and the chord initialized again on its reset
-  arena: bit for bit, and the same as 63c51c1's.
+  arena: bit for bit, and the same as 99b11c3's.
 - **Listen**: no new renders. Each type renders bit for bit as before (Level 0); the default
   build's output is now double's, which open question 23's study measured against float.
 - **Open**: (Closed by your A6 review, 2026-12-08: rtsan ran in its checks, and its decisions
@@ -11239,14 +11247,14 @@ dependency.
   double (below).
 
 **Benchmarks: the pre-merge float default against this merge's double default** (release
-preset, Apple clang 21, M2 Pro; d4b90f2's float build against this merge's, the same 92
+preset, Apple clang 21, M2 Pro; f11e751's float build against this merge's, the same 92
 benchmarks: A6's three families and the damper benchmarks; 6 interleaved rounds, alternating
 which build runs first, 0.2 s per benchmark, at 1-minute load 2.5-7.7 with other workflows
 running; real time min / median, and the double/float ratio within each round, median [range];
-`artifacts/m3/substep/merge-49fbec3/bench/`). The algorithms are unchanged (Level 0): these are
+`artifacts/m3/substep/merge-4884db8/bench/`). The algorithms are unchanged (Level 0): these are
 the default type's cost.
 
-| Benchmark | Float (d4b90f2) | Double (this merge) | Ratio |
+| Benchmark | Float (f11e751) | Double (this merge) | Ratio |
 | --- | --- | --- | --- |
 | BM_SubsteppedKey/K/0, idle C7 (µs per 48 samples): the host rate | 16.1 / 16.2 | 16.3 / 16.4 | x1.02 [0.97-1.07] |
 | ... K = 1, 2, 3, 4, 8 (the collapsed map) | 18.1-18.4 / 18.4-19.0 | 17.5-17.7 / 17.8-18.4 | x0.95-0.97 |
@@ -11275,9 +11283,9 @@ the default type's cost.
   and 10, 3 at n = 3). ADR-0003's parallel step and double kernels decide this block's budget; a
   better first run (6.5 item 1's predictor, an earlier A6 item) would save runs, more in double.
 
-### A6 and the dampers on sub-stepped keys, verification fixes, round 8: a list holds a string once, and no attach takes a held string's entry — merged as 5e552aa
+### A6 and the dampers on sub-stepped keys, verification fixes, round 8: a list holds a string once, and no attach takes a held string's entry — merged as 8ebbf03
 
-The eighth verification, of b6956ca and 74ae2c4, confirmed two defects in add_substep_string's
+The eighth verification, of 7bab120 and 3b6cd43, confirmed two defects in add_substep_string's
 choice of an entry. Each accepted an attach that no prepare() could take, and each left a stale or
 lost held state that a later, valid list then stepped from: (E1) an attach of a string the list
 already held under another fast index (a fast cluster holding the string twice, or numbered anew
@@ -11292,8 +11300,8 @@ these two classes; without that exemption 1,575 of 1,000,000 sequences failed, e
 one of the two. This round fixes both as proposed and makes the fuzz check every sequence. No
 protected contract changes: the port and junction contract, the mode discretization, the contact
 laws and the plugin targets are untouched; no dependency. The step is untouched (configuration
-code only), so in-contract output is bit for bit 74ae2c4's (Level 0 below): no new renders. The
-work is e6a1d6b (the fixes, the tests, the fuzz, the documentation) and this entry.
+code only), so in-contract output is bit for bit 3b6cd43's (Level 0 below): no new renders. The
+work is 38d6ed2 (the fixes, the tests, the fuzz, the documentation) and this entry.
 
 - **E1: a list holds a string once** (add_substep_string, substep.hpp). An attach of a fast string
   the list holds already, under any index (SubstepString::key, the CBString), is refused (-1,
@@ -11308,7 +11316,7 @@ work is e6a1d6b (the fixes, the tests, the fuzz, the documentation) and this ent
   board steps 2000 bit for bit as a twin's that made the same calls but that attach, and as an
   untouched twin's to 8.5e-16 of its peak (tested at 1e-14; undamped and at K = 1 bit for bit), the
   strings' modal velocities to 7.6e-14 (1e-12; damped at K = 4, the rounding of the prepare() that
-  builds the fast side's tables again), T3 2.9e-16 at worst. Against 74ae2c4's core all 24 fail (96
+  builds the fast side's tables again), T3 2.9e-16 at worst. Against 3b6cd43's core all 24 fail (96
   assertions): the attach returned 1, and with h attached first v took the copy and the board
   differed from the twin's at all 2000 steps. `prepare() refuses a fast part stepped twice`, case 0:
   the attach of the string's second index now expects -1 (its prepare() still refuses).
@@ -11320,7 +11328,7 @@ work is e6a1d6b (the fixes, the tests, the fuzz, the documentation) and this ent
   needs the entry of a string the fast cluster holds is refused` (h24; the fast cluster built again
   with v, h and five strings of no rig, W1 .. W4 attached, then W5: 12 configurations): W5's
   attach is refused, changing nothing, and the rest as in E1's test, with the same numbers. Against
-  74ae2c4's core all 12 fail (60 assertions): W5's attach took v's entry, and v stepped from rest.
+  3b6cd43's core all 12 fail (60 assertions): W5's attach took v's entry, and v stepped from rest.
   The verification's probes h23 and h24, built against this tree, give X = Y bit for bit in all 144
   of their configurations (C4, C5, C6 and C7, K = 1, 2 and 4, damped and not, both orders, every
   route), Y within 3.8e-15 of Z.
@@ -11334,7 +11342,7 @@ work is e6a1d6b (the fixes, the tests, the fuzz, the documentation) and this ent
   random order at three of ten builds, which the verification added to its copy. The regression
   seeds gain the verification's sequences: 71271166 and 71064138 (E1, a fast cluster holding a
   string twice), 71000116, 71000119 and 71000634 (E2), and with fast clusters numbered anew 73054073
-  and 73070571 (E1); on 74ae2c4's core each fails at its attach (calls 81, 77, 37, 66, 90, 79, 83).
+  and 73070571 (E1); on 3b6cd43's core each fails at its attach (calls 81, 77, 37, 66, 90, 79, 83).
 - **Mutants** (each half of the fix undone alone, on an export of this tree; the two contract cases
   and the three fuzz cases): no key check (E1 back) fails the h23 case (96 assertions), 3 of its 4
   regression seeds, and 6 of the 150 stock and 6 of the 100 renumbered sequences; the end's entry
@@ -11344,8 +11352,8 @@ work is e6a1d6b (the fixes, the tests, the fuzz, the documentation) and this ent
   128,317 assertions in 34 cases; test_substep, test_substep_dampers and test_substep_review
   unchanged and passing. Level 0: the digests of 176 StringKey configurations (undamped and damped,
   K = 0, 1, 2, 4), 18 chord configurations and the chord initialized again are bit for bit
-  74ae2c4's, and the verification's earlier probes h12, h13, h21, h22 and h25 (34 runs) print the
-  same on 74ae2c4's core and this one. The pinned clang-format (23.1.5) is clean; the dev, double
+  3b6cd43's, and the verification's earlier probes h12, h13, h21, h22 and h25 (34 runs) print the
+  same on 3b6cd43's core and this one. The pinned clang-format (23.1.5) is clean; the dev, double
   and asan builds have no warning, nor g++-16's with -Werror (the substep tests, which pass).
 - **Fuzz**: dev, 2,000,000 sequences (seeds 100,000,001-102,000,000, 10 processes): 238.6 million
   configuration calls accepted and 54.6 million refused, prepare() 15.1 million times taken and 10.6
@@ -11367,7 +11375,7 @@ work is e6a1d6b (the fixes, the tests, the fuzz, the documentation) and this ent
   forgotten), 962,199 twins over 27.9 million host steps, 788,438 host-rate keys (worst 3.4e-12), T3
   at most 1.9e-13, no failure and no sanitizer report; the five substep test binaries pass under it
   too. The fuzz-full test (20,000 sequences of each case, release) passes.
-- **Benchmarks** (release, Apple clang 21, M2 Pro; 74ae2c4 -> this change, both built alike; 5
+- **Benchmarks** (release, Apple clang 21, M2 Pro; 3b6cd43 -> this change, both built alike; 5
   interleaved rounds, 0.2 s per benchmark; min / median). The step's code is unchanged; only
   add_substep_string and substep_entry change. BM_SubsteppedKey idle, ns per 48 samples: host rate
   16144/16513 -> 16236/16673, K = 1 18306/18942 -> 18299/19071, K = 2 18272/18703 -> 18330/18487,
@@ -11400,9 +11408,9 @@ build/asan/tests/cpp/test_substep_fuzz` (a failure prints its seed; `BDSM_SUBSTE
 BDSM_SUBSTEP_FUZZ_SEQUENCES=1 BDSM_SUBSTEP_FUZZ_TRACE=1` reruns it, in the case `*numbered anew` for a
 renumbered sequence).
 
-### A6 and the dampers on sub-stepped keys, verification fixes, round 7: an entry knows its cluster, a string keeps its held state — merged as 5e552aa
+### A6 and the dampers on sub-stepped keys, verification fixes, round 7: an entry knows its cluster, a string keeps its held state — merged as 8ebbf03
 
-The seventh verification, of 5d99371 and da70bfd, confirmed two defects in the entries of a shared
+The seventh verification, of 68b3aad and 253a2ee, confirmed two defects in the entries of a shared
 group's string list: (D1) prepare() took a list another cluster had built with its own attaches
 whenever that cluster's numbering matched (the same fast strings attached in the same order on a
 board cluster laid out alike: its probe h13, modes 1, 2 and 4; the stock fuzz found 11 such sequences
@@ -11415,8 +11423,8 @@ fast string's own bank taken as a host bank (h14), and an inexact sentence about
 round fixes both defects as proposed, explains and settles the K = 1 item, closes the two test
 gaps, refuses the string's bank, and fixes the sentence. No protected contract changes: the port
 and junction contract, the mode discretization, the contact laws and the plugin targets are
-untouched; no dependency. In-contract output is bit for bit da70bfd's (Level 0 below): no new
-renders. The work is b6956ca (the fixes, the tests, the fuzz, the documentation) and this entry.
+untouched; no dependency. In-contract output is bit for bit 253a2ee's (Level 0 below): no new
+renders. The work is 7bab120 (the fixes, the tests, the fuzz, the documentation) and this entry.
 
 - **D1: an entry knows the cluster that made it** (SubstepString::by, set by add_substep_string).
   substep_check refuses a slot whose entry another cluster made, besides the host index, record and
@@ -11424,7 +11432,7 @@ renders. The work is b6956ca (the fixes, the tests, the fuzz, the documentation)
   refuses a list another cluster built in the same order` (h13 modes 1, 2 and 4; C6, unison 3,
   K = 2, damped and not): a's prepare() refuses, changing nothing; a's init() and its strings
   attached again, a renders bit for bit as a twin that went through the same calls without a's, with
-  T3. Against da70bfd's core all six configurations fail (prepare() returned ok).
+  T3. Against 253a2ee's core all six configurations fail (prepare() returned ok).
 - **D2: a string's held state is the string's** (substep.hpp, add_substep_string): its held flow,
   the predictor's previous flow and its host-rate record (vhat, vhat_prev, vrun, the slow record's
   u_b and v_b) follow the fast string, not its place in the list. An emptied list leaves its entries
@@ -11433,7 +11441,7 @@ renders. The work is b6956ca (the fixes, the tests, the fuzz, the documentation)
   prepare() builds every other field again, as before. A string the group has not had since its
   init() starts at rest, in an entry no string had, else one whose string the fast cluster no longer
   holds; the group's init() forgets every held state. This replaces round 6's fresh rule; its cause
-  (63c51c1 kept an entry's state by position, so a list attached in another order took another
+  (99b11c3 kept an entry's state by position, so a list attached in another order took another
   string's held flow) is gone either way. A string's own state changed meanwhile (set on its bank,
   or its init() again) is that state relative to its held flow, as one set while the group is held.
   New test `a host built again while its key rings steps on as before` (C6, unison 2, damped and not,
@@ -11441,7 +11449,7 @@ renders. The work is b6956ca (the fixes, the tests, the fuzz, the documentation)
   the reverse order, against an untouched twin over 3000 steps): the board within 9.7e-16 of its
   peak (tested at 1e-14), the strings' modal velocities within 9.7e-15 (1e-13), T3 6.2e-16 at worst,
   as the host-rate key built again (4.3e-16 and 3.3e-15); the K = 1 key against the host-rate key,
-  both built again, 8.2e-14 of the peak (1e-12). Against da70bfd's core: the board 1.2e-4 to 2.2e-4,
+  both built again, 8.2e-14 of the peak (1e-12). Against 253a2ee's core: the board 1.2e-4 to 2.2e-4,
   the strings 3.2e-4 to 1.3e-3, the identity 1.2e-4 to 2.1e-4 (16 checks fail). New test `a string
   new to the group starts at rest in a released entry` (the fast cluster built again with a new
   string in place of one: the five others keep their held states bit for bit, the new one starts at
@@ -11455,7 +11463,7 @@ renders. The work is b6956ca (the fixes, the tests, the fuzz, the documentation)
   defines); the host-rate K = 1 twin is built only where every held flow is on its record (vhat =
   v_b, so that its strings at rest are the host-rate key's). New test case `the regression seeds`
   runs 15 sequences in every ctest: the 11 takeovers (2063329, 2210993, 2244995, 2371159, 2541753,
-  2598785, 2751436, 2797815, 2815854, 2840932, 3118476), which fail on da70bfd's stock fuzz and core,
+  2598785, 2751436, 2797815, 2815854, 2840932, 3118476), which fail on 253a2ee's stock fuzz and core,
   and the 4 K = 1 sequences below.
 - **The fuzz's K = 1 check** (plausible item 1): K = 1 renders ADR-0001's step to the contact solves'
   agreement, not to rounding (the solve's 1e-9 and the sub-step acceptance's 1e-12: kContactRelTol,
@@ -11471,13 +11479,13 @@ renders. The work is b6956ca (the fixes, the tests, the fuzz, the documentation)
   host holds` (h19; mutant N10 removed that refusal: a took b's fast cluster) and `prepare() refuses
   two groups that share a fast part` (h20: z's fast cluster built again on x's hammer or with x's
   string 0; N13 removed the loop over the other groups' parts, which fuzz-full missed too). Both pass
-  on da70bfd's core and kill their mutants.
+  on 253a2ee's core and kill their mutants.
 - **A string's bank is the string** (plausible item 3, h14 mode 1: a fast string's bank() added as a
   host bank was taken, and the board diverged to 8e15 of its peak, T3 0.72). substep_shared compares
   the modes each part steps: a fast string's bank against the host's banks and the other groups' fast
   banks, a fast rigid body against every string's bank (its fast cluster's, the host-rate strings',
   the other groups'). `prepare() refuses a fast part stepped twice` gains the case, which fails on
-  da70bfd's core. On a plain host-rate cluster (a string's bank added beside the string) it is the old
+  253a2ee's core. On a plain host-rate cluster (a string's bank added beside the string) it is the old
   general duplicate, left for your decision with add_bank and add_string taking a part twice.
 - **Refusals, worded exactly** (plausible item 4): substep_check's refusals leave every group and fast
   cluster as they were and the cluster unprepared, as every refused prepare(); past the checks, the
@@ -11491,11 +11499,11 @@ renders. The work is b6956ca (the fixes, the tests, the fuzz, the documentation)
   and not its bank (the stepped-twice test); the verification's N1, N10 and N13 (the contract tests).
 - **Tests**: ctest dev 436/436 (430, the 5 new contract cases and the regression seeds); the double
   preset 434/434; `UV_OFFLINE=1 uv run pytest -q` 542 passed, 2 skipped. test_substep_contract
-  121,397 assertions in 32 cases (118,972 in 27 at da70bfd), test_substep_fuzz 2
+  121,397 assertions in 32 cases (118,972 in 27 at 253a2ee), test_substep_fuzz 2
   cases; test_substep, test_substep_dampers and test_substep_review unchanged and passing. Level 0:
   the digests of 176 StringKey configurations (undamped and damped, K = 0, 1, 2, 4), 18 chord
-  configurations and the chord initialized again are bit for bit da70bfd's (and so 63c51c1's,
-  137df91's and f300111's). The pinned clang-format (23.1.5) is clean; the dev, double and asan builds
+  configurations and the chord initialized again are bit for bit 253a2ee's (and so 99b11c3's,
+  8284e3b's and 8f66a1b's). The pinned clang-format (23.1.5) is clean; the dev, double and asan builds
   have no warning.
 - **Fuzz**: dev, 1,000,000 sequences (seeds 3,000,001-4,000,000, 8 processes): 119.4 million
   configuration calls accepted and 27.3 million refused, prepare() 7.55 million times taken and 5.30
@@ -11510,7 +11518,7 @@ renders. The work is b6956ca (the fixes, the tests, the fuzz, the documentation)
   the host's own), 3.11 million attaches checked (240,899 carrying), 578,282 twins (44,955 of lists
   attached again) over 16.9 million host steps, 472,714 host-rate keys (worst 3.3e-12), T3 at most
   1.8e-13, no failure and no sanitizer report; the contract's `[list]` cases under asan pass too.
-- **Benchmarks** (release, Apple clang 21, M2 Pro; da70bfd -> this change, each built alike from an
+- **Benchmarks** (release, Apple clang 21, M2 Pro; 253a2ee -> this change, each built alike from an
   export; 5 interleaved rounds, 0.2 s per benchmark; min / median). SubstepString grows by two
   pointers after every field a step reads; the step's code is unchanged. BM_SubsteppedKey idle, ns
   per 48 samples: host rate 16154/16692 -> 16115/16616, K = 1 18339/18806 -> 18296/18475, K = 2
@@ -11532,9 +11540,9 @@ the `double` preset; `uv run pytest`; `build/dev/tests/cpp/test_substep_contract
 `BDSM_SUBSTEP_FUZZ_SEQUENCES=20000 build/asan/tests/cpp/test_substep_fuzz` (a failure prints its
 seed; `BDSM_SUBSTEP_FUZZ_SEED=<seed> BDSM_SUBSTEP_FUZZ_SEQUENCES=1 BDSM_SUBSTEP_FUZZ_TRACE=1` reruns it).
 
-### A6 and the dampers on sub-stepped keys, verification fixes, round 6: the string lists of shared groups, and a configuration fuzz — merged as 5e552aa
+### A6 and the dampers on sub-stepped keys, verification fixes, round 6: the string lists of shared groups, and a configuration fuzz — merged as 8ebbf03
 
-The sixth verification, of 3a6eceb and 63c51c1, confirmed the two defects round 5 had left open,
+The sixth verification, of 17eed62 and 99b11c3, confirmed the two defects round 5 had left open,
 with public calls (its probe h12, modes 0-8): (H1) prepare() took string lists that were no longer
 its cluster's, or held twice, and stepped wrong physics (modes 1, 4, 5, 6 and 7: 2988 or 2989 of
 3000 board steps differed from a twin, by 2.1e-2 to 1.13 of the board's peak); (H2) a group whose
@@ -11545,8 +11553,8 @@ verification proposed, pins the order, and closes the class with a fuzz of confi
 sequences, which found one more defect of it (a part stepped twice), fixed here too. No protected
 contract changes: the port and junction contract, the mode discretization, the contact laws and
 the plugin targets are untouched; no dependency. The step is untouched, so in-contract output is
-bit for bit 63c51c1's (the Level 0 digests below): no new renders, no benchmarks. The work is
-5d99371 (the fixes, the tests, the fuzz, the documentation) and this entry.
+bit for bit 99b11c3's (the Level 0 digests below): no new renders, no benchmarks. The work is
+68b3aad (the fixes, the tests, the fuzz, the documentation) and this entry.
 
 - **H1 and H2: prepare() checks every group before it changes anything** (Cluster::substep_check,
   at the start of prepare(), before the sleep locks, the components' prepare() and the groups'
@@ -11561,7 +11569,7 @@ bit for bit 63c51c1's (the Level 0 digests below): no new renders, no benchmarks
   another cluster rebuilt while the group was free (modes 1 and 5), or one the group's init()
   emptied before the cluster attached its strings again (mode 4), fails it: invalid_argument.
   Before, a refused prepare() could also leave groups released or fast clusters changed (the fuzz
-  below found 16 such calls against 63c51c1's code).
+  below found 16 such calls against 99b11c3's code).
 - **add_substep_group refuses a group already the cluster's** (-1, held or not: mode 6, where the
   holder's second add emptied the list of the group it was stepping, and mode 5, a second add by
   another cluster), **and add_substep_string a group that is not initialized** (-1: mode 3).
@@ -11602,7 +11610,7 @@ bit for bit 63c51c1's (the Level 0 digests below): no new renders, no benchmarks
   holder's add_substep_group of its group refuses` (the holder stays prepared and renders as the
   twin); mode 7 `prepare() refuses two groups on one fast cluster`. Each refused configuration,
   fixed (the cluster's init() and its strings attached once, or the cluster whose list it is), renders
-  bit for bit as a twin built fresh. Against 63c51c1's code the five refusal tests fail and the init()
+  bit for bit as a twin built fresh. Against 99b11c3's code the five refusal tests fail and the init()
   test crashes (SIGSEGV). `a held group refuses another cluster's calls` now ends with the holder's
   own add_substep_group refused (the group keeps its list, both keys render on bit for bit), where
   it had asserted the old behaviour.
@@ -11637,7 +11645,7 @@ bit for bit 63c51c1's (the Level 0 digests below): no new renders, no benchmarks
   before two cosmetic edits of the fuzz's own report, 8 min; seeds 200,001-212,000 on the final
   tree, 5 min): 95,867 twins (7,449 of lists attached again) over 2.79 million host steps, 79,489
   host-rate keys (worst 3.9e-12), T3 at most 1.1e-13, no failure and no sanitizer report. Against
-  63c51c1's core (with only
+  99b11c3's core (with only
   holder() added), of 200 single-sequence seeds 16 crash and 161 fail (prepare() taking lists a fresh
   build refuses, refused prepare() calls that changed holders, hosts departing from their twins, and
   the holder's second add the new rule refuses), 23 pass.
@@ -11651,8 +11659,8 @@ bit for bit 63c51c1's (the Level 0 digests below): no new renders, no benchmarks
   `UV_OFFLINE=1 uv run pytest -q` 542 passed, 2 skipped. test_substep_contract 118,972 assertions in
   27 cases (116,703 in 19 before); test_substep_dampers 655,140, test_substep 9,212,
   test_substep_review 4,358 (unchanged). Level 0: the digests of 176 StringKey configurations
-  (undamped and damped, K = 0, 1, 2, 4) and 18 chord configurations are bit for bit 63c51c1's and
-  f300111's; h12 on the fixed tree: modes 1, 2, 4, 5 and 7 refused, mode 3's add_substep_string -1,
+  (undamped and damped, K = 0, 1, 2, 4) and 18 chord configurations are bit for bit 99b11c3's and
+  8f66a1b's; h12 on the fixed tree: modes 1, 2, 4, 5 and 7 refused, mode 3's add_substep_string -1,
   modes 0, 6 and 8 render bit for bit as the twin. The pinned clang-format (23.1.5) is clean.
 - **Benchmarks**: none run. The step path is unchanged: the checks run in prepare() and the add_
   calls; energy() (a query, which only the audited process calls) compares one pointer per group.
@@ -11667,19 +11675,19 @@ the `double` preset; `uv run pytest`; `build/dev/tests/cpp/test_substep_contract
 `BDSM_SUBSTEP_FUZZ_SEQUENCES=20000 build/asan/tests/cpp/test_substep_fuzz` (a failure prints its
 seed; `BDSM_SUBSTEP_FUZZ_SEED=<seed> BDSM_SUBSTEP_FUZZ_SEQUENCES=1 BDSM_SUBSTEP_FUZZ_TRACE=1` reruns it).
 
-### A6 and the dampers on sub-stepped keys, verification fixes, round 5: sync_boundaries() on a group the cluster does not hold — merged as 5e552aa
+### A6 and the dampers on sub-stepped keys, verification fixes, round 5: sync_boundaries() on a group the cluster does not hold — merged as 8ebbf03
 
-The fifth verification, of bc1d4f0 and 137df91 (asan, rtsan, double and gcc passed; 15 mutants of
+The fifth verification, of 27dbf4d and 8284e3b (asan, rtsan, double and gcc passed; 15 mutants of
 its own, 12 killed, 3 survived), confirmed one defect and found two test gaps (X3 and X5; the third
 survivor, X10, is equivalent unless two groups share one fast cluster, which nothing supports). This
 round fixes the defect, on one route more than the verification's, and closes both gaps. No protected contract
 changes: the port and junction contract, the mode discretization and the contact laws are
 untouched; no dependency. The step is untouched (the change is in sync_boundaries(), which
-prepare() and clients call between steps), so in-contract output is bit for bit 137df91's: no new
-renders, no benchmarks. The work is 3a6eceb (the fix, the tests, the documentation) and this entry.
+prepare() and clients call between steps), so in-contract output is bit for bit 8284e3b's: no new
+renders, no benchmarks. The work is 17eed62 (the fix, the tests, the documentation) and this entry.
 
 - **Defect: another cluster's sync_boundaries() changed a held group** (round 4's fix covered only
-  the add_ calls; the verification's probe gives the same output at 1fbc4fa). For each sub-stepped
+  the add_ calls; the verification's probe gives the same output at db408cc). For each sub-stepped
   string, sync_boundaries() put the group's host-rate record of it (SubstepString::slow) on this
   cluster's host and moved the group's held flow by the record's change (substep_carry), without
   asking whether this cluster held the group. A cluster that added a group and attached a string
@@ -11757,16 +11765,16 @@ Commands: `cmake --preset dev && cmake --build --preset dev && ctest --preset de
 the `double` preset; `uv run pytest`; `build/dev/tests/cpp/test_substep_contract "[owned]"` and
 `build/asan/tests/cpp/test_substep_contract "[owned]"`.
 
-### A6 and the dampers on sub-stepped keys, verification fixes, round 4: a key initialized again, another cluster's calls on a held group, two retune kinds — merged as 5e552aa
+### A6 and the dampers on sub-stepped keys, verification fixes, round 4: a key initialized again, another cluster's calls on a held group, two retune kinds — merged as 8ebbf03
 
-The fourth verification of the dampers on sub-stepped keys, of 6d1c01b and 1fbc4fa (asan, rtsan,
+The fourth verification of the dampers on sub-stepped keys, of 7ddd8aa and db408cc (asan, rtsan,
 double and gcc passed; 47 mutants of its own, 36 killed, 8 equivalent, 3 test gaps), confirmed two
 defects and one test gap. This round fixes both defects and closes the gap. No protected contract
 changes: the port and junction contract, the mode discretization and the contact laws are
-untouched; no dependency. In-contract output is bit for bit 1fbc4fa's (Level 0 below), so there are
-no new renders. The work is bc1d4f0 (the fixes, the tests, the documentation) and this entry.
+untouched; no dependency. In-contract output is bit for bit db408cc's (Level 0 below), so there are
+no new renders. The work is 27dbf4d (the fixes, the tests, the documentation) and this entry.
 
-- **Defect 1: a key initialized again read its host's previous arena** (new in 6d1c01b). A host
+- **Defect 1: a key initialized again read its host's previous arena** (new in 7ddd8aa). A host
   cluster's init() released the groups it held (release_groups) by walking groups_, a span carved
   from the arena of its previous init, and wrote through each pointer it found there. The
   assemblies carve their other parts before the host's init() (StringKey and BridgeKey the board,
@@ -11796,7 +11804,7 @@ no new renders. The work is bc1d4f0 (the fixes, the tests, the documentation) an
   (BridgeKey). The walk also cleared the held flag of every group in groups_, a group another
   cluster had taken since included: a group that a failed prepare() gave back (the fast cluster's
   own prepare() refused, unstable) and that another cluster then held became free again at the first
-  host's init(), so its init() re-carved it under the cluster stepping it (the new test: 1fbc4fa's
+  host's init(), so its init() re-carved it under the cluster stepping it (the new test: db408cc's
   group took the init, and the other cluster stepped the emptied group). A host now releases only the
   groups on its list. The round 3 entry's "still rebuilds" is corrected there.
 - **Defect 2: another cluster's add_ calls changed a held group** (gap c was incomplete).
@@ -11819,7 +11827,7 @@ no new renders. The work is bc1d4f0 (the fixes, the tests, the documentation) an
   peak (G2 at unison 3, retuned in contact) and the tables differ; without the last port's psi
   (V23), by up to 3.0e-3 (damped G2 at unison 3) and the tables differ, damped and undamped.
 - **Tests** (`test_substep_contract`: 17 cases, 116,558 assertions; three cases new, two extended;
-  "before" is 1fbc4fa with the new tests):
+  "before" is db408cc with the new tests):
 
   | Test | Result |
   | --- | --- |
@@ -11843,15 +11851,15 @@ no new renders. The work is bc1d4f0 (the fixes, the tests, the documentation) an
     refusal tests. Equivalent: unhold_group without its holder check (W11): it runs only after
     prepare()'s check that the fast cluster is free or this cluster's, and a held group's holder is
     its fast cluster's owner.
-- **Level 0** (1fbc4fa against this tree, built alike, compared byte for byte): the verification's
+- **Level 0** (db408cc against this tree, built alike, compared byte for byte): the verification's
   176 StringKey digests (undamped and DamperDriver-driven damped keys at the host rate and K = 1, 2,
   4, float and double) and its KeyChord probe (9 undamped digests; its damped chords are refused by
   design): identical.
-- **Benchmarks** (release, Apple clang 21, M2 Pro; 1fbc4fa against this tree, each built alike in
+- **Benchmarks** (release, Apple clang 21, M2 Pro; db408cc against this tree, each built alike in
   its own tree; 5 interleaved rounds, the order alternating, 0.2 s per benchmark, the 1-minute load
   2.9-5.1 before every run; min / median of the rounds):
 
-  | Benchmark | 1fbc4fa | This commit |
+  | Benchmark | db408cc | This commit |
   | --- | --- | --- |
   | BM_SubsteppedKey idle (/K/0, µs per 48-sample block): host rate; K = 1, 2, 4, 8 | 16.13 / 16.83; 18.17 / 18.86, 18.34 / 18.43, 18.36 / 18.98, 18.31 / 18.64 | 16.11 / 16.15; 18.35 / 18.43, 18.53 / 19.08, 18.21 / 18.62, 18.32 / 18.52 |
   | ... its strike window (/K/1, µs per 192 samples): host rate; K = 2, 4, 8 | 110.6 / 111.3; 238.7 / 249.5, 367.2 / 380.1, 521.8 / 526.5 | 110.1 / 114.3; 238.9 / 239.6, 369.1 / 374.9, 525.0 / 544.2 |
@@ -11869,8 +11877,8 @@ no new renders. The work is bc1d4f0 (the fixes, the tests, the documentation) an
   -3.9% to +4.2% in their medians; the 16 sub-stepped commits by -0.6% to +3.0% (+0.3%) and -4.8%
   to +3.0%; the 30 host-rate benchmarks and the 6 damper benchmarks, whose code it leaves alone, by
   -0.5% to +3.3% and -4.0% to +5.6%: the noise of these rounds.
-- **Commands** (on bc1d4f0): ctest 419/419 in the dev preset and 417/417 in the double preset
-  (1fbc4fa's 416 and 414 and the three new cases); pytest 542 passed and 2 skipped (`UV_OFFLINE=1 uv
+- **Commands** (on 27dbf4d): ctest 419/419 in the dev preset and 417/417 in the double preset
+  (db408cc's 416 and 414 and the three new cases); pytest 542 passed and 2 skipped (`UV_OFFLINE=1 uv
   run pytest -q`, the extension rebuilt from this tree); the four sub-stepping test binaries in the
   asan preset (address and undefined, Homebrew clang 23.1.6; no sanitizer report) and with GCC 16.2
   (`-DBDSM_WERROR=ON`, no warning), and test_substep_contract in the rtsan preset (`-DBDSM_WERROR=ON`,
@@ -11896,14 +11904,14 @@ no new renders. The work is bc1d4f0 (the fixes, the tests, the documentation) an
      open item 4 stands: a host destroyed without an init() leaves its groups held; the list in the
      groups' memory changes nothing there.
 
-### A6 and the dampers on sub-stepped keys, verification fixes, round 3: a state set directly, sync_boundaries(), known efforts, the held fast cluster, retunes at a commit — merged as 5e552aa
+### A6 and the dampers on sub-stepped keys, verification fixes, round 3: a state set directly, sync_boundaries(), known efforts, the held fast cluster, retunes at a commit — merged as 8ebbf03
 
-The third verification of the dampers on sub-stepped keys, of 3a28d3b and f300111 (all four CI
+The third verification of the dampers on sub-stepped keys, of fe2a78d and 8f66a1b (all four CI
 jobs passed), confirmed one defect and listed A6 gaps and test gaps. This round fixes the defect,
 fixes the four A6 gaps exactly instead of documenting them, and closes the test gaps. No protected
 contract changes: the port and junction contract, the mode discretization and the contact laws are
-untouched; no dependency. In-contract output is bit for bit f300111's (Level 0 below), so there are
-no new renders. The work is 6d1c01b (the fixes, `test_substep_contract`, the documentation) and this
+untouched; no dependency. In-contract output is bit for bit 8f66a1b's (Level 0 below), so there are
+no new renders. The work is 7ddd8aa (the fixes, `test_substep_contract`, the documentation) and this
 entry.
 
 - **The defect** (confirmed; reproduced by the new tests before the fix). The damped idle path caches
@@ -12015,7 +12023,7 @@ entry.
   old sync's reset of the held flow; it now sets the states relative to the board at rest (v - c_n
   vhat, the frame above). Its numbers are unchanged: T60 and pitch to every printed digit, the poles
   against explicit sub-steps 7.36e-12 (7.36e-12 before).
-- **Tests** (`test_substep_contract`, new: 14 cases, 76,744 assertions; "before" is f300111 with
+- **Tests** (`test_substep_contract`, new: 14 cases, 76,744 assertions; "before" is 8f66a1b with
   these tests, the new API calls (owned_by_host, set_string_runs' status) left out there):
 
 | Test | Result |
@@ -12072,17 +12080,17 @@ entry.
     predicate's constants (R4) or without e_rel (R5), a rebuild of an unprepared string (R6). The
     tables test retunes one constant at a time for these (a tension retune alone moves the modes and
     K_bb together, so R1 and R2 would each hide behind the other).
-- **Level 0** (f300111 against this commit, built alike, compared byte for byte): the verification's
+- **Level 0** (8f66a1b against this commit, built alike, compared byte for byte): the verification's
   176 StringKey digests (undamped G2, C4, C6, C7, C8 and DamperDriver-driven damped G2, C4, C6, F6;
   unison 1, 3; the host rate and K = 1, 2, 4; strikes, restrikes in contact and ringing, lifts on
   and off the tick grid, ramps, half pedal; audited and unaudited samples; float and double) and 9
   KeyChord digests (the top keys at the selection's K and at K = 2 and 4, 1, 3 and 5 keys, unison 1
   and 3, ff strikes, restrikes in contact and ringing, audited blocks; float and double): identical.
-- **Benchmarks** (release, Apple clang 21, M2 Pro; f300111 against this commit, each built alike in
+- **Benchmarks** (release, Apple clang 21, M2 Pro; 8f66a1b against this commit, each built alike in
   its own tree; 6 interleaved rounds, the order alternating, 0.2 s per benchmark, the 1-minute load
   2.6-3.5 before every run; min / median of the rounds):
 
-  | Benchmark | f300111 | This commit |
+  | Benchmark | 8f66a1b | This commit |
   | --- | --- | --- |
   | BM_SubsteppedKey idle (/K/0, µs per 48-sample block): host rate; K = 1, 2, 4, 8 | 16.29 / 16.69; 18.20 / 18.50, 18.26 / 18.65, 18.27 / 18.80, 18.15 / 18.28 | 16.20 / 16.25; 18.51 / 19.03, 18.46 / 18.90, 18.34 / 18.46, 18.61 / 19.03 |
   | ... its strike window (/K/1, µs per 192 samples): host rate; K = 2, 4, 8 | 110.9 / 115.2; 237.8 / 242.2, 365.7 / 370.1, 524.2 / 535.8 | 110.6 / 113.5; 235.6 / 239.1, 369.6 / 381.5, 526.8 / 542.7 |
@@ -12102,7 +12110,7 @@ entry.
   ns per host step); the 16 sub-stepped commits by +4.1% to +8.2% and +0.9% to +7.9% (13 to 28 ns per
   6-string commit: the retune check, O(ports) per committed string, at control rate); the 6 damper
   benchmarks by -1.0% to +0.1% and -3.3% to +0.4%.
-- **Commands** (on 6d1c01b): ctest 416/416 in the dev preset and 414/414 in the double preset; pytest
+- **Commands** (on 7ddd8aa): ctest 416/416 in the dev preset and 414/414 in the double preset; pytest
   542 passed and 2 skipped (`UV_OFFLINE=1 uv run pytest -q`, the extension rebuilt from this tree);
   the four CI jobs' full suites through `scripts/ci_local.sh asan rtsan double gcc` at -j 6 (21
   minutes, the mutants running beside them): asan (address and undefined, Homebrew clang 23.1.6)
@@ -12111,7 +12119,7 @@ entry.
   fuzz-full label excluded, as the script does). The tables test's sixth retune kind came after the
   asan job had built its tests, so asan ran again on this tree alone: 414/414 (12 minutes). The pinned clang-format
   23.1.5 is clean on the changed files; clang-tidy (Homebrew LLVM, the lint job's all-headers unit)
-  finds 48 warnings in core/include, as at f300111, and the 3 on changed lines are f300111's
+  finds 48 warnings in core/include, as at 8f66a1b, and the 3 on changed lines are 8f66a1b's
   modernize-use-auto notes on the table-building lines moved from prepare() into substep_tables.
 - **Open:**
   1. (The undamped idle path: a gated step after P1 by your A6 review, 2026-12-08, decision 7; the
@@ -12138,15 +12146,15 @@ entry.
      that may already be gone (members are destroyed in reverse order), so none was added; a public
      release call would cover the standalone case if you want one.
 
-### Dampers on sub-stepped keys, verification fixes, round 2: a group's fast cluster refuses its own prepare() and host updates — merged as 5e552aa
+### Dampers on sub-stepped keys, verification fixes, round 2: a group's fast cluster refuses its own prepare() and host updates — merged as 8ebbf03
 
-The verification of 190e727 and 37ba868 (all four CI jobs passed; Level 0 against ecac3f4 held
+The verification of 1988e95 and d65b016 (all four CI jobs passed; Level 0 against 033bded held
 over 176 configurations; 13 of its 17 new mutants killed, of the 4 survivors one a test gap and
 three equivalent) confirmed one defect and listed one plausible item. This round fixes the defect
 and takes the item. No protected contract changes: the port and junction contract, the mode
 discretization and the contact laws are untouched; no dependency; the step's code is unchanged and
 in-contract output is bit for bit the previous commit's (Level 0 below), so there are no new
-renders. The work is 3a28d3b (the fix, its tests and the documentation) and this entry.
+renders. The work is fe2a78d (the fix, its tests and the documentation) and this entry.
 
 - **The defect** (confirmed; reproduced by the new tests before the fix). A group's fast cluster
   ran its own control-rate entry points on the ordinary per-string path. Its host update service
@@ -12166,7 +12174,7 @@ renders. The work is 3a28d3b (the fix, its tests and the documentation) and this
   - string 0's c halved outside the hook first: 507 steps, T3 5.0e-3 (G2) and 3.1e-3 (C4);
   - through StringKey::contact_cluster() (C4, K = 2, unison 3): 96 steps, T3 7.0e-3 (the
     verification: 2.3e-3 from update_string_impedances alone, 7.0e-3 from prepare() alone);
-  - an undamped sub-stepped key: harmless, bit for bit as its twin. The defect came with 48ba0f9.
+  - an undamped sub-stepped key: harmless, bit for bit as its twin. The defect came with f5aed55.
 - **The fix: a group's fast cluster is its host's.** From the host's prepare(), once it has
   prepared the fast cluster (Cluster::committed_dash_, which init() clears), until the fast
   cluster's init():
@@ -12203,7 +12211,7 @@ renders. The work is 3a28d3b (the fix, its tests and the documentation) and this
   pickup's driving point against CBString::Y, bit for bit, after prepare(), a lift and every commit
   of a ramp, and their committed values across a c set outside the hook, another string's commit
   and 64 steps, until the string's own commit takes the new ones. F1 is killed.
-- **Tests** (`test_substep_dampers`: 21 cases to 23, 652,956 assertions; "before" is 37ba868 with
+- **Tests** (`test_substep_dampers`: 21 cases to 23, 652,956 assertions; "before" is d65b016 with
   these tests):
 
 | Test | Result |
@@ -12218,16 +12226,16 @@ renders. The work is 3a28d3b (the fix, its tests and the documentation) and this
   set_string_impedance's refusal catches it, so the empty list's check kills it); substep_prepare
   keeping the flag across its own prepare() (2: the host's prepare() then fails, the driver's
   blocking test too); F1 (1).
-- **Level 0** (37ba868 against this commit, the verification's digest probe built alike: outputs,
+- **Level 0** (d65b016 against this commit, the verification's digest probe built alike: outputs,
   energies, every audit field, balance, Newton failures and the final states): 176 configurations
   identical, undamped G2, C4, C6, C7 and C8 (unison 1, 3; the host rate and K = 1, 2, 4; two
   scenes) and DamperDriver-driven damped G2, C4, C6 and F6 (unison 1, 3; the host rate and K = 1, 2,
   4; three scenes: lifts on and off the tick grid, a restrike in contact, ramps, half pedal), float
   and double.
-- **Benchmarks** (release, M2 Pro; 37ba868 against this commit, 5 interleaved rounds at load 5-7;
+- **Benchmarks** (release, M2 Pro; d65b016 against this commit, 5 interleaved rounds at load 5-7;
   min / median):
 
-  | Benchmark | 37ba868 | This commit |
+  | Benchmark | d65b016 | This commit |
   | --- | --- | --- |
   | A key's commit of its 6 strings at the host rate (BM_DampedSubsteppedKey/note/0/3, a lift; /0/4, engaged; ns): G2, C4, C6, F6 | lift 183 / 197, 183 / 191, 188 / 190, 185 / 190; engaged 223 / 231, 224 / 232, 224 / 232, 223 / 232 | lift 191 / 194, 189 / 189, 189 / 191, 191 / 192; engaged 224 / 231, 224 / 231, 230 / 231, 225 / 231 |
   | ... at K = 2 (/2/3, /2/4) | lift 329 / 334, 321 / 332, 325 / 333, 321 / 333; engaged 356 / 365, 357 / 366, 357 / 366, 353 / 367 | lift 324 / 326, 317 / 325, 316 / 320, 314 / 319; engaged 352 / 356, 352 / 359, 352 / 365, 353 / 366 |
@@ -12236,11 +12244,11 @@ renders. The work is 3a28d3b (the fix, its tests and the documentation) and this
   | BM_HostUpdateCompat<float>/0, /1; BM_HostUpdateRows<float>/32/1/1; BM_StrikeMove<float>/0 (µs) | 0.793 / 0.801, 3.88 / 3.96; 0.203 / 0.210; 0.226 / 0.236 | 0.804 / 0.822, 3.83 / 3.85; 0.205 / 0.211; 0.225 / 0.233 |
   | BM_StringKey/1/0, /3/0; BM_SubsteppedKey/2/0 (µs per 48 samples) | 9.23 / 9.34, 21.57 / 21.97; 18.19 / 19.04 | 8.99 / 9.06, 21.28 / 21.90; 18.26 / 18.96 |
 
-  Every median is within -4.4% to +2.5% of 37ba868's and every minimum within -2.7% to +4.1%, the
+  Every median is within -4.4% to +2.5% of d65b016's and every minimum within -2.7% to +4.1%, the
   noise of these rounds (a first set of 5 rounds at load 17-37 gave minimums within -3.6% to
   +2.2%): the change adds one test of a flag to three control-rate calls (the DamperDriver stages
   through stage_string_update at each tick) and nothing to the step.
-- **Commands** (on 3a28d3b): ctest 402/402 in the dev preset and 400/400 in the double preset; pytest
+- **Commands** (on fe2a78d): ctest 402/402 in the dev preset and 400/400 in the double preset; pytest
   542 passed and 2 skipped; the pinned clang-format 23.1.5 is clean on the changed files; clang-tidy
   (Homebrew LLVM, the lint job's all-headers unit) reports nothing on the changed lines. Other jobs
   loaded the machine (load up to 37), so the sanitizer and GCC jobs ran the touched test executables
@@ -12264,9 +12272,9 @@ renders. The work is 3a28d3b (the fix, its tests and the documentation) and this
      decision), SubstepGroup's 14.9 KB, and a dashpot changed outside the hook on a host-rate string
      reaching its cluster in parts.
 
-### Dampers on sub-stepped keys, verification fixes: one source through another string's commit — merged as 5e552aa
+### Dampers on sub-stepped keys, verification fixes: one source through another string's commit — merged as 8ebbf03
 
-The verification of 48ba0f9 and ecac3f4 (all four CI jobs passed; Level 0 against 325591e held;
+The verification of f5aed55 and 033bded (all four CI jobs passed; Level 0 against 2eebaae held;
 14 of its 19 mutants killed) confirmed one defect and listed seven plausible items. This round
 fixes the defect and takes all seven: the test gaps behind the verification's five surviving
 mutants (now killed), a benchmark that measured a lift where it said a commit, and stale comments
@@ -12274,7 +12282,7 @@ mutants (now killed), a benchmark that measured a lift where it said a commit, a
 junction contract, the mode discretization and the contact laws are untouched; no dependency;
 in-contract output is bit for bit the previous commit's (Level 0 below), so there are no new
 renders. The previous entry's ADR-0002 text amendment is unchanged: the committed view is how the
-fast side keeps one source, not a change of the scheme. The work is 190e727 (the fix, its tests and
+fast side keeps one source, not a change of the scheme. The work is 1988e95 (the fix, its tests and
 the benchmark's modes) and this entry.
 
 - **The defect** (confirmed; reproduced by the new tests before the fix). The fast cluster ran a
@@ -12322,13 +12330,13 @@ the benchmark's modes) and this entry.
     are the committed view's (no second build; a mutant that turns the view on before that
     prepare() reads the records of the previous prepare() and fails 7 cases).
   - Yc and string_y are always inlined (BDSM_ALWAYS_INLINE). With string_y, clang stopped inlining Yc
-    (ecac3f4's binary has no Yc symbol; the first build of this fix had one), and every contact
+    (033bded's binary has no Yc symbol; the first build of this fix had one), and every contact
     entry a host update refreshes paid calls: a key's commit cost 8% more at the host rate, 24% at
     K = 2 (184 to 199 ns, 309 to 382 ns). Inlined again, the host-rate commits are within 3% of
-    ecac3f4's and a sub-stepped key's engaged commit costs 3-7% more (the benchmarks below).
+    033bded's and a sub-stepped key's engaged commit costs 3-7% more (the benchmarks below).
   - SubstepString's two new rows (G, G0) come last, after the fields every step reads: placed
     after the record, G2's idle damped step measured 2% slower in two runs; last, it is within 1%
-    of ecac3f4's.
+    of 033bded's.
   - The previous entry's open item 3 is closed: a port moved outside prepare() and engaged leaves
     the group's dashpot lifted until prepare() (its departure 3 stands) and now the fast contact
     matrices and the reaction lifted too. Its open item 2 is closed below (a scene needs the term).
@@ -12355,7 +12363,7 @@ the benchmark's modes) and this entry.
     hook reaches the dashpot terms' coefficients at once (on a sub-stepped string it reaches
     nothing until the string's commit).
 - **Tests** (`test_substep_dampers`: 14 cases to 21, every number below from this commit; "before"
-  is ecac3f4 with the same tests, compiled against its code: the four one-source cases fail there,
+  is 033bded with the same tests, compiled against its code: the four one-source cases fail there,
   the predicate and subtotal cases pass, as they close test gaps):
 
 | Test | Result |
@@ -12379,7 +12387,7 @@ the benchmark's modes) and this entry.
     subtotal test (MO by its driven runs: the scenes' runs end with dv near zero), MT (the
     predicate's term at tau) by the premise test, MR (string runs on the fast cluster) by the
     StringLayout test.
-- **Level 0** (ecac3f4 against this commit, the same probe built alike, compared byte for byte:
+- **Level 0** (033bded against this commit, the same probe built alike, compared byte for byte:
   27,677,952 bytes identical): undamped StringKeys (G2, C4, C6, C7, C8; unison 1, 3; the host rate
   and K = 1, 2, 4; float and double; strikes, a restrike, audited blocks) and damped StringKeys
   driven only through their DamperDriver (G2, C4, C6, F6; unison 1, 3; the host rate and K = 1, 2,
@@ -12387,10 +12395,10 @@ the benchmark's modes) and this entry.
   ramp of frames, half pedal, a strike with the damper resting; audited and unaudited samples
   alternating): outputs, energies, every audit field (the gross work included), balance, Newton
   failures and the final states.
-- **Benchmarks** (release, M2 Pro; ecac3f4 against this commit, both built with this commit's bench
+- **Benchmarks** (release, M2 Pro; 033bded against this commit, both built with this commit's bench
   source so that mode 4 exists in both; 5 interleaved rounds, load 2.6-3.8; min / median):
 
-  | Benchmark | ecac3f4 | This commit |
+  | Benchmark | 033bded | This commit |
   | --- | --- | --- |
   | Damped key, K = 2 (BM_DampedSubsteppedKey/note/2/0, /1, /2: idle down, idle lifted, strike; ns per key-step): G2 | 1893 / 1925, 3384 / 3496, 5046 / 5245 | 1878 / 1951, 3399 / 3441, 5058 / 5255 |
   | ... C4 | 1044 / 1078, 1778 / 1835, 4686 / 4919 | 1045 / 1091, 1770 / 1837, 4680 / 4717 |
@@ -12407,10 +12415,10 @@ the benchmark's modes) and this entry.
   | BM_DamperStrings/0, /1, /2; BM_DamperTypical/0, /2 (µs per sample) | 16.00 / 16.22, 17.56 / 17.60, 19.74 / 20.36; 21.68 / 22.33, 19.82 / 20.42 | 15.85 / 16.61, 17.50 / 17.84, 19.72 / 19.79; 21.68 / 22.51, 19.80 / 20.65 |
   | BM_DamperRelease/0, BM_PedalLift<float>/0 (µs per event) | 23.33 / 24.06, 7.73 / 7.75 | 23.29 / 23.96, 7.74 / 7.81 |
 
-  Every per-sample row is within -2% to +3% of ecac3f4's at the minimum, the noise of these rounds
+  Every per-sample row is within -2% to +3% of 033bded's at the minimum, the noise of these rounds
   (no per-sample code changed: the fast string's reaction reads a row of the same size elsewhere).
   A key's commit at the host rate is unchanged for a lift and 2-3% (about 5 ns) slower engaged,
-  though the code it runs is ecac3f4's but for string_y's test of the flag. A sub-stepped key's
+  though the code it runs is 033bded's but for string_y's test of the flag. A sub-stepped key's
   engaged commit costs 3-7% more (13-22 ns per 6-string update: the six committed G' rows and the
   committed view's reads in the fast rebuild), a lift up to 6% (19 ns): at most 0.003% of a
   32-sample tick per key, 0.1% for the 30 damped sub-stepped keys of a pedal event. Before the
@@ -12430,12 +12438,12 @@ the benchmark's modes) and this entry.
      its old c until its commit; a host-rate string's still reaches its cluster in parts (the
      dampers' cleanup documents which). Only the sub-stepped side is one source.
 
-### Dampers on sub-stepped keys: the collapsed coupled map (A6 with the physical-damper decision) — merged as 5e552aa
+### Dampers on sub-stepped keys: the collapsed coupled map (A6 with the physical-damper decision) — merged as 8ebbf03
 
-`m3/substep` at 2401d3d took `milestone/m3` at bd14aaf (the dampers' cleanup) as 325591e: the code
+`m3/substep` at 7236f34 took `milestone/m3` at 0e3cfa9 (the dampers' cleanup) as 2eebaae: the code
 merged without a conflict, PROGRESS.md conflicted (both entry sets kept), and `cluster.hpp` was
 checked by meaning (no sub-stepped path read a dashpot from `CBString::hybrid_free()` or a record's
-c). Then 48ba0f9 (the engine, its tests and a benchmark) and this entry. A6 refused a dashpot
+c). Then f5aed55 (the engine, its tests and a benchmark) and this entry. A6 refused a dashpot
 port on a fast string, so a sub-stepped key could not take a physical damper; you decided on
 2026-12-06 that dampers are physical dashpots everywhere, whatever they cost. At 48 kHz the
 selection sub-steps 30 damped keys (G2 to F6), every one at K = 2, as at 44.1 kHz; 88.2 and 96 kHz
@@ -12534,7 +12542,7 @@ the contact laws are untouched; no dependency. The ADR-0002 text that describes 
 | T5 (`test_realtime` [substep]) | no allocation: K = 0, 2, 4, lifts, a restrike, ramps through the contact, half-pedal, audited and unaudited steps |
 
 - **Mutants** (each alone, the test object rebuilt; `test_substep_dampers`): A6's refusal of a
-  dashpot port restored (M0, the unfixed code; the new tests do not build against 325591e, whose API
+  dashpot port restored (M0, the unfixed code; the new tests do not build against 2eebaae, whose API
   they extend) fails all 14 cases; the runs on the string's live record (M1: the prototype's, no
   committed record) fails the one-source case; Z^(K) kept at its old value across commits (M2) fails
   the identity, T3, driver and slow-equation cases; no rebuild of the fast contact matrices (M3),
@@ -12546,7 +12554,7 @@ the contact laws are untouched; no dependency. The ADR-0002 text that describes 
   the dashpot (M13), the closure scenes. M7, the bound without the dashpot's term, survives: no
   scene found needs it (above; the verification found one, now a test: the verification fixes
   above).
-- **Level 0** (the merge commit 325591e against this branch, built alike, compared byte for byte:
+- **Level 0** (the merge commit 2eebaae against this branch, built alike, compared byte for byte:
   3,466,432 bytes identical): undamped StringKeys (G2, C4, C6, C7, C8; the host rate and K = 1, 2,
   4; unison 1, 3; float and double; strikes, a restrike and audited steps: output, balance and
   energy) and host-rate damped strings driven by a DamperDriver through engagement changes and a
@@ -12556,10 +12564,10 @@ the contact laws are untouched; no dependency. The ADR-0002 text that describes 
   4.3e-13 of the peak (8.7e-14 and 2.3e-13; this branch's scenes add a restrike); the reference
   agreement 6.4e-13 board (3.8e-13); the decay tables (the same rows to the third digit); the idle
   cost below.
-- **Benchmarks** (release, M2 Pro; 325591e, the merge, against this branch in 5 interleaved rounds, load
+- **Benchmarks** (release, M2 Pro; 2eebaae, the merge, against this branch in 5 interleaved rounds, load
   2.8-3.6, min / median; the new benchmark in 3 runs):
 
-  | Benchmark | 325591e | This branch |
+  | Benchmark | 2eebaae | This branch |
   | --- | --- | --- |
   | C7 idle, undamped (BM_SubsteppedKey/K/0, µs per 48 samples): the host rate; K = 2, 4, 8 | 16.51 / 17.03; 17.96 / 18.51, 17.89 / 18.37, 17.98 / 18.63 | 16.22 / 16.30; 18.45 / 18.75, 18.10 / 18.26, 18.23 / 18.78 |
   | C7 ff strike window (BM_SubsteppedKey/K/1, µs): K = 2, 4, 8 | 235.7 / 242.7, 365.3 / 366.3, 519.2 / 527.2 | 238.2 / 246.2, 363.6 / 366.2, 518.3 / 543.1 |
@@ -12653,9 +12661,9 @@ the contact laws are untouched; no dependency. The ADR-0002 text that describes 
   0.1315 L, decays slowly in both); the sub-stepped renders differ from the host rate's by the
   contact's resolution (A6's own difference), not by the dampers.
 
-### Sub-stepping verification fixes, round 3 (A6): what option A accepts, per scene and force level — merged as 5e552aa
+### Sub-stepping verification fixes, round 3 (A6): what option A accepts, per scene and force level — merged as 8ebbf03
 
-The fifth verification (at a659e8b) confirmed one defect, in the docs. Round 2 said option A
+The fifth verification (at 85e339e) confirmed one defect, in the docs. Round 2 said option A
 (float's epsilon in the sub-stepped acceptance) accepts "law residuals up to 1.2e4 times ADR-0001
 5.4's tolerance (|F - Phi| / F up to 1.3e-5)". That holds only at forces of at least 1% of the peak
 in the review test's scenes: its single keys accept up to 1e6 times, at forces below 1e-10 N. Judged
@@ -12668,12 +12676,12 @@ and ADR-0002 are unchanged.
 
 - **How it was measured** (a scratch probe; the counts are deterministic). A: this branch with the
   acceptance's rounding term at float's epsilon in float builds (8 eps_float Phi' x_scale, the rule
-  before e492d81); B: this branch; C: the prototype. Every active group step's last run is judged as
+  before a17cfe4); B: this branch; C: the prototype. Every active group step's last run is judged as
   the review test judges it: each contact's law in every sub-step at the committed motion, against
   5.4's tolerance (1e-9 |F| plus 8 eps_double Phi' x_scale), with the steps counted as Newton
   failures judged apart. The ratio is |F - Phi| over that tolerance, banded by the run's force |F|
   in the sub-step. For A the counts equal the verification's (5780, 1903, 666 and 395 steps; worst
-  8.7e3, 1.0e6, 8.0e5 and 3.5e5), and 6358b7c, instrumented to record the flow each run is judged
+  8.7e3, 1.0e6, 8.0e5 and 3.5e5), and db47fa8, instrumented to record the flow each run is judged
   at, gives the review fixes' (5900, 1888, 670 and 401; 1.2e4, 1.0e6, 6.8e3 and 1.2e4).
 
 | A (float): scene, peak force | Contact steps above 5.4's tolerance | \|F\| below 1e-10 N | 1e-10 N to 1 µN | 1 µN to 1% of the peak | At least 1% of the peak |
@@ -12713,17 +12721,17 @@ and ADR-0002 are unchanged.
 - **Tests:** ctest dev 354/354; pytest 542 passed, 2 skipped; the pinned clang-format is clean.
 - **Listen:** no renders (docs only).
 
-### Sub-stepping verification fixes, round 2 (A6): the table regenerated, 9.4's missing rows, six surviving mutants — merged as 5e552aa
+### Sub-stepping verification fixes, round 2 (A6): the table regenerated, 9.4's missing rows, six surviving mutants — merged as 8ebbf03
 
-The fourth verification (at fff2e18) re-derived the code from ADR-0002 section 6 and found gaps in
+The fourth verification (at 65206b3) re-derived the code from ADR-0002 section 6 and found gaps in
 tests, data and docs only: a stale selection table, three rows of 9.4 without a test, six mutants
 the suite let survive, and four smaller items. No DSP change on this branch (the table's selection
 at 1 dB is unchanged); ADR-0001 and ADR-0002 are unchanged. Float's contact tolerance, the open
 decision of the review fixes, is measured for three options at the end of this entry.
 
-- **The selection table** (3db8953). A fresh measurement from the shipped code moved 7 of 352 rows
+- **The selection table** (485c9ab). A fresh measurement from the shipped code moved 7 of 352 rows
   by more than 0.01 dB (0.010-0.031 dB, all in the top octave: G7, G#7, A7 at 48 kHz, B7 and C8 at
-  88.2 and 96 kHz): the review fixes' float acceptance (e492d81) changed the sub-stepped renders, the
+  88.2 and 96 kHz): the review fixes' float acceptance (a17cfe4) changed the sub-stepped renders, the
   K = 16 references included. Regenerated (`uv run python -m bdsmtools.analysis.substep_table`, 1 min
   40 s with 6 jobs); it equals the verification's own regeneration row for row. At e_tol 1 dB no
   key's K changes at any rate; at 0.5 dB A7 at 48 kHz takes K = 5 (the stale table: 6; e(5) =
@@ -12736,7 +12744,7 @@ decision of the review fixes, is measured for three options at the end of this e
   directory) came out in the fallback style. It now names the repository's `.clang-format`; a test
   writes the stored table to a temporary directory through the generator and compares it byte for
   byte with the tracked file (it fails with the old call).
-- **9.4's rows without a test** (218a499):
+- **9.4's rows without a test** (c597e2e):
   - *Collapsed map* (`test_substep`): one string of G2, C4, C7 and C8 at 48 kHz, K = 2, 4, 8, on a
     near-rigid board, idle after a strike at velocity 100 (this read "ff" until round 3), in
     float32, against the same key at the host rate.
@@ -12765,7 +12773,7 @@ decision of the review fixes, is measured for three options at the end of this e
     una corda, the case) and T19's scenario runner and budgets (A8). KeyChord, this step's chord
     assembly, holds at most 16 keys and has no dampers or pedal. BM_TopChordFF measures the
     sub-stepped part of a dense block (its ff chords on the top octave); T19 dense comes with A8.
-- **The surviving mutants** (5cfb2b3), each shown to fail with its mutant applied (the dev build
+- **The surviving mutants** (3d6f034), each shown to fail with its mutant applied (the dev build
   rebuilt per mutant) and to pass on the branch:
 
 | Test (`test_substep_review`, [verify]) | Mutant | With the mutant | Branch |
@@ -12823,10 +12831,10 @@ decision of the review fixes, is measured for three options at the end of this e
     The order of the options is the same with both: K = 4 beats the 96 kHz render against 192 kHz.
     The table is defined with Welch (the generator's `band_levels_db`); another estimator would be a
     new table, not a correction.
-  - *BM_TopChordFF's worst block* (6766919): its time was the mean over a run's strike blocks,
+  - *BM_TopChordFF's worst block* (068a968): its time was the mean over a run's strike blocks,
     labelled the worst block. It now reports, beside the mean, the slowest block (wall-clock and
     CPU time) and the most fast-side runs in one block (Release, M2 Pro, 5 interleaved rounds
-    against fff2e18, load average 4.0-8.8; the means are within noise of fff2e18's):
+    against 65206b3, load average 4.0-8.8; the means are within noise of 65206b3's):
 
 | n top keys struck ff, selected K | Mean block | Worst block (wall / CPU, median of the rounds) | Runs in the worst block |
 | --- | --- | --- | --- |
@@ -12844,7 +12852,7 @@ decision of the review fixes, is measured for three options at the end of this e
 - **Float's contact tolerance: the three options, measured (for you).** The review fixes' Open
   item 1. Each option changes something different:
   - **A**: in float builds a sub-stepped run is accepted by a rounding term built from float's
-    epsilon (8 eps_float Phi' x_scale, the rule before e492d81), where every host-rate contact meets
+    epsilon (8 eps_float Phi' x_scale, the rule before a17cfe4), where every host-rate contact meets
     5.4's term with double's epsilon. It accepts as converged, and does not count, law residuals
     above ADR-0001 5.4's tolerance: in the chords and single keys up to 2.4e4 times it at forces of
     at least 1% of the peak (|F - Phi| / F up to 2.4e-5) and up to 1.5e6 times at contact onsets
@@ -12920,15 +12928,15 @@ decision of the review fixes, is measured for three options at the end of this e
 
 - **Listen:** no renders (tests, data and docs).
 
-### Sub-stepping verification fixes (A6): tests for the solve cap and the audit's least contact work — merged as 5e552aa
+### Sub-stepping verification fixes (A6): tests for the solve cap and the audit's least contact work — merged as 8ebbf03
 
-The verification of the A6 review fixes (at 9208e5a) confirmed two gaps in their tests. The code
-was right, so both fixes are tests: three new cases in `test_substep_review` (6b989f5, e53304b),
+The verification of the A6 review fixes (at 6fa5a17) confirmed two gaps in their tests. The code
+was right, so both fixes are tests: three new cases in `test_substep_review` (23f6d5a, 73deb34),
 each shown to fail with the defect's mutants and to pass on the branch. No DSP change, so no
 benchmark; ADR-0001 and ADR-0002 are unchanged.
 
 - **Defects:**
-  1. **Fix 3's solve cap had no test.** e492d81's fix of P_max + 1 host solves has two parts: the
+  1. **Fix 3's solve cap had no test.** a17cfe4's fix of P_max + 1 host solves has two parts: the
      predicate at the extrapolated flow in `substep_begin`, and the cap in `substep_passes`
      (`final_run = last_solve || runs >= P_max`: no run follows the P_max-th solve). With the cap
      reverted alone, or the last solve moved to P_max + 1, the whole suite passed while float steps
@@ -12959,7 +12967,7 @@ benchmark; ADR-0001 and ADR-0002 are unchanged.
 
 | The code | Solve cap, clusters | Solve cap, restrikes | Least work, with G6 | Least work, without G6 |
 | --- | --- | --- | --- | --- |
-| 9208e5a | pass: 69 steps held at the cap, no breach, at most 4 solves | pass: 75 held, no breach, at most 4 | pass: worst \|audit - least\| / scale 0 | pass: 0 |
+| 6fa5a17 | pass: 69 steps held at the cap, no breach, at most 4 solves | pass: 75 held, no breach, at most 4 | pass: worst \|audit - least\| / scale 0 | pass: 0 |
 | `final_run = runs >= P_max` (the cap reverted) | fail: 45 breaches; 54 steps over P_max, at most 6 solves; none held | fail: 37; 78 over, at most 6 | pass | pass |
 | `last_solve = solves >= P_max + 1` | fail: 45; 54 over, at most 5 | fail: 36; 77 over, at most 5 | pass | pass |
 | `fmax` in place of `fmin` over the groups | pass | pass | fail: 1 | fail: 1 |
@@ -12972,7 +12980,7 @@ benchmark; ADR-0001 and ADR-0002 are unchanged.
   paths (1004 and 1424 failing steps against 1048 and 1364 on arm64), held 63 and 85 steps at the
   cap, breached nothing and took at most 4 solves. The least-work scenes, in double, counted the
   same on both.
-  Full suite: ctest dev 348/348; pytest 542 passed, 2 skipped. At e53304b the double (346/346),
+  Full suite: ctest dev 348/348; pytest 542 passed, 2 skipped. At 73deb34 the double (346/346),
   rtsan (Homebrew clang, -DBDSM_WERROR=ON, 346/346), gcc-16 (-DBDSM_WERROR=ON, 348/348) and asan
   (ASan + UBSan, 346/346 in 926 s) jobs pass; under ASan the solve-cap cases take 21 and 38 s.
 - **Open:**
@@ -12986,9 +12994,9 @@ benchmark; ADR-0001 and ADR-0002 are unchanged.
      decision 5; ADR-0002 6.10 and ADR-0001 section 1 say so.)
 - **Listen:** no renders (tests only).
 
-### Sub-stepping review fixes (A6): 5.4's tolerance in float, P_max host solves, the fast-thrown cluster, the audit's least contact work — merged as 5e552aa
+### Sub-stepping review fixes (A6): 5.4's tolerance in float, P_max host solves, the fast-thrown cluster, the audit's least contact work — merged as 8ebbf03
 
-Four defects the A6 verification confirmed at 6358b7c, each reproduced first by a test that failed
+Four defects the A6 verification confirmed at db47fa8, each reproduced first by a test that failed
 there (`test_substep_review`, new). ADR-0002 is unchanged; ADR-0001's amendment text too.
 
 - **Defects:**
@@ -13015,8 +13023,8 @@ there (`test_substep_review`, new). ADR-0002 is unchanged; ADR-0001's amendment 
   4. **The audit's least contact work** (`ClusterAudit::contact_actual_dissipated_min`) kept only
      the last running group's minimum when the host had no host-rate contact (a KeyChord of
      sub-stepped keys), so a group's negative work was masked by any group committed after it.
-- **Fixes** (`junctions/cluster_substep.hpp`, `substep.hpp`, `cluster.hpp`; 1-3 in e492d81, 4 in
-  14009a5):
+- **Fixes** (`junctions/cluster_substep.hpp`, `substep.hpp`, `cluster.hpp`; 1-3 in a17cfe4, 4 in
+  83a068a):
   1. The rounding term is 5.4's, eps of double, in every build; float judges every run by 5.4's
      tolerance, and double's 1e-12 rule while a rerun can follow stays double's. In float the
      solved flow moves with the runs' rounding (each run's float state rounds differently), so a
@@ -13038,9 +13046,9 @@ there (`test_substep_review`, new). ADR-0002 is unchanged; ADR-0001's amendment 
      step and its per-term constants at prepare, so its second evaluation takes no square root.
   4. The least is taken over every contact of the step: the host-rate ones, each running group's
      sub-steps and an idle group's contacts with 0 (they stay open), in any order of the groups.
-- **Tests** (`test_substep_review`, 5 cases, each failing at 6358b7c; the fifth in d733702):
+- **Tests** (`test_substep_review`, 5 cases, each failing at db47fa8; the fifth in d1e96e9):
 
-| Test | 6358b7c | Now |
+| Test | db47fa8 | Now |
 | --- | --- | --- |
 | Runs accepted by 5.4's tolerance: the laws at the judged motion of every step not counted as a Newton failure (the suite's float chord; C4 and C7 at K = 2 and C8 at K = 4 in float, 20 strikes each; the chord and C8 in double) | 5900/8519, 1888/2095, 670/883 and 401/706 above it in float; none in double | none above it (worst 0.998 of the tolerance); the float chord counts 1 of 8519 steps as a Newton failure (at most 1 in 1000 allowed), double none |
 | A fast-thrown cluster on one segment (T3, defect 2) | 1 failure, 5 host solves | no failure, at most 4 runs and 4 host solves, balance 1.9e-15 |
@@ -13057,14 +13065,14 @@ there (`test_substep_review`, new). ADR-0002 is unchanged; ADR-0001's amendment 
   phases): 10 steps over P_max before, none now, no failure, balance 9.9e-14. The verification's
   probes (`test_substep_probes`, `test_substep_probes2`) pass, except the one that needs a failing
   step in defect 2's cluster, which now has none.
-  Full suite: ctest dev 345/345; pytest 542 passed, 2 skipped. At e492d81 the double (342/342),
+  Full suite: ctest dev 345/345; pytest 542 passed, 2 skipped. At a17cfe4 the double (342/342),
   rtsan (Homebrew clang, -DBDSM_WERROR=ON, 342/342), asan (ASan + UBSan, 342/342 in 1174 s) and
   gcc-16 (-DBDSM_WERROR=ON, 344/344) jobs pass; the fifth case passes in each of them too (22 s
   under ASan).
-- **Benchmarks** (release, M2 Pro; 6358b7c against this branch, 5 interleaved rounds, min /
+- **Benchmarks** (release, M2 Pro; db47fa8 against this branch, 5 interleaved rounds, min /
   median):
 
-| Benchmark | 6358b7c | This branch |
+| Benchmark | db47fa8 | This branch |
 | --- | --- | --- |
 | BM_TopChordFF/n/1 (selected K, float), n = 1 | 420.1 / 422.6 µs | 448.8 / 456.8 µs |
 | ... n = 3 | 970.1 / 981.7 µs | 1145.7 / 1157.3 µs |
@@ -13097,7 +13105,7 @@ there (`test_substep_review`, new). ADR-0002 is unchanged; ADR-0001's amendment 
      old cost, but accepts residuals far above the tolerance as converged: in the verification's
      runs up to 1.3e4 times it at forces above 1 µN (|F - Phi|/F up to 1.3e-5) and 1e6 times at a
      C4 contact onset of 2e-11 N, and up to 1.5e8 times (0.48 N) in the fast-thrown clusters,
-     at 6358b7c as on this branch (round 3 above; this read "up to 1.2e4 times"). One on the
+     at db47fa8 as on this branch (round 3 above; this read "up to 1.2e4 times"). One on the
      superposed flow alone, 8 eps_float Phi' sum |coeff Y| (|v| + |vrun| + |vhat|), with double's
      1e-12 rule in float too, leaves 2 failing steps of the 160,000 cluster steps and none
      elsewhere, but accepts up to 43 times the tolerance in the suite's chord and 5.7e5 times in
@@ -13110,13 +13118,13 @@ there (`test_substep_review`, new). ADR-0002 is unchanged; ADR-0001's amendment 
      failure, which would make 9.4's zero-failure tests guard the bound too. (Accepted as built,
      not a failure: your A6 review, 2026-12-08, decision 5.)
 - **Listen:** no new renders. Keys in double precision render a float32 output bit-identical to
-  6358b7c's (C7 at K = 2 struck ff and restruck, the top-ten chord, 9600 samples each); in float
+  db47fa8's (C7 at K = 2 struck ff and restruck, the top-ten chord, 9600 samples each); in float
   the output moves by at most 2.8e-6 of the peak (C8 at K = 4; C7 2.4e-6, the chord 4.0e-7),
   about -111 dB.
 
-### Top-octave sub-stepping and its selection table (ADR-0002 step A6) — merged as 5e552aa
+### Top-octave sub-stepping and its selection table (ADR-0002 step A6) — merged as 8ebbf03
 
-Built on `milestone/m3` at 2400ccf. ADR-0002 section 6 as approved (Q12: the scheme of 6.2-6.6
+Built on `milestone/m3` at 77ccadf. ADR-0002 section 6 as approved (Q12: the scheme of 6.2-6.6
 and 6.10's amendment, now in ADR-0001 section 1; Q8: e_tol 1 dB with integer K <= 8, a
 parameter; Q11: one joint Newton over all host-rate contacts, ADR-0001 5.4 unchanged; Q13: no
 hammer return for sub-stepped keys). It fixes PROGRESS's "Contact aliasing" (M2), and it
@@ -13210,16 +13218,16 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
 | Chords | a top-octave chord on its segments, a cluster of six keys (K = 2-8) on one segment, host-rate keys in contact on the sub-stepped keys' segment, the 32-row two-axis host: balance at most 4.2e-15, no failure, at most 4 runs and 4 host solves; float: the ten top keys restruck while ringing (300 strikes): since the review fixes 1 Newton failure in 8519 contact steps at 2.6 runs per contact step (this row first read "no failure, 1.9 runs per contact step": float runs were then accepted by a rounding term up to 1.2e4 times 5.4's tolerance), and BM_TopChordFF's failures counter counts such steps; the BridgeKey (stand-in, FDN) at 44.1 and 96 kHz: 8.6e-15 |
 | Fallback | the fast cluster's scalar solve capped at one iteration: the failed steps are counted (group and cluster agree), the contacts' worst work is >= -1e-12 of the stored energy and the energy never rises |
 | Contact pulse | against the same key at K fs: the step-mean force within 2.0e-5 (K = 2) and 2.5e-5 (K = 4) of the 106.6 N peak (the ADR: 8.8e-5); the contact lasts 105 sub-steps at K = 2, the 96 kHz contact exactly (1.094 ms), and 212 at K = 4 |
-| Selection | at every table rate and e_tol 0.25-2 dB every key's K is the least with e(K) <= e_tol; the stored table matched a re-measurement of C7 and C8 at 48 kHz, too few keys to see that the review fixes left 7 top-octave rows stale (0.010-0.031 dB): regenerated at 3db8953, whose test re-measures the top octave at the four rates (round 2 above) |
+| Selection | at every table rate and e_tol 0.25-2 dB every key's K is the least with e(K) <= e_tol; the stored table matched a re-measurement of C7 and C8 at 48 kHz, too few keys to see that the review fixes left 7 top-octave rows stale (0.010-0.031 dB): regenerated at 485c9ab, whose test re-measures the top octave at the four rates (round 2 above) |
 | Contact aliasing | PROGRESS's M2 numbers reproduced with the point hammer (C7: +2.29 / +8.20 / -5.49 dB, contact 1.083 ms) and fixed: with K = 2 every band within 0.58 dB of the 96 kHz render; against 192 kHz, 9.93 dB at 48 kHz, 2.31 dB at K = 2, 0.70 dB at K = 4, 0.78 dB at K = 8, and the 96 kHz render 1.74 dB (the ADR's design measured 9.90, 2.28, 0.68, 0.75 and 1.70). Band levels from Welch spectra (4096-point Hann segments, 50% overlap); one Hann-windowed periodogram over the whole render gives larger errors in the top bands (round 2 above) |
 | Idle path | no run and one host solve per step before the strike and once the hammer is caught |
 | Block sizes | blocks of 1, 13, 64 and 512 with strikes inside blocks: identical output |
 | Real time (T5) | no allocation: sub-stepped keys (idle, runs, reruns, restrikes in contact, audit) and a chord with passes |
 
-- **Benchmarks** (release, M2 Pro; against 2400ccf in 5 interleaved rounds, min / median; new
+- **Benchmarks** (release, M2 Pro; against 77ccadf in 5 interleaved rounds, min / median; new
   benchmarks in 3 runs):
 
-| Benchmark | 2400ccf | m3/substep |
+| Benchmark | 77ccadf | m3/substep |
 | --- | --- | --- |
 | BM_StringKey/1/0 (C4, M2 key) | 9288 / 9467 ns | 9507 / 9562 ns |
 | BM_StringKey/3/0 | 22.63 / 23.06 µs | 23.43 / 23.70 µs |
@@ -13285,7 +13293,7 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
      checks, the others accepted.) Not built from 9.4: a frozen-force rerun comparison for the
      superposition (covered above), T4 fuzz with random sub-stepped components, the sleep tests (A4)
      and the T19 dense benchmark (A8, on A5's piano). This list first left out the collapsed-map and
-     real-time rows, which had no test either; they have tests since 218a499 (round 2 above).
+     real-time rows, which had no test either; they have tests since c597e2e (round 2 above).
   6. (Since the dampers' integration in ADR-0002 6.8: your A6 review, 2026-12-08, decision 2; known
      efforts since round 3.) Sub-stepped strings take no external string effort (pickup injection)
      and no host update
@@ -13300,25 +13308,25 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
   `c8_ff_bridge_48k_{host,k4,k16}`; the M2 measurement's C7 (one string, point hammer) at 48 kHz
   with K = 1, 2, 4 and the 192 kHz reference: `c7_ff_m2_48k_k{1,2,4}`, `c7_ff_m2_192k_reference`.
 
-### The audio path in double: the switch (open question 23) — merged as 80610cb
+### The audio path in double: the switch (open question 23) — merged as 2ef2ab9
 
-Branch `m3/double` from fbf823b: d79230c (the benchmarks on `bdsm::sample_t`), 41713ad (double
-the default, `BDSM_FLOAT` the float configuration), 6ded160 (bdsmcore's float and double classes,
-bdsmrender's precision), 30b5d43 (the measured ASan time and fallback shares, comments) and this
-entry (0c49039); then the verification's findings on 0c49039: a79051e (T4's checks follow the
-count, not the type), 8bb3aa1 (the tests that hard-coded float run in double too), 96f5187
+Branch `m3/double` from 7de17bb: 30071e3 (the benchmarks on `bdsm::sample_t`), dfe0f34 (double
+the default, `BDSM_FLOAT` the float configuration), dc1d819 (bdsmcore's float and double classes,
+bdsmrender's precision), 78c4188 (the measured ASan time and fallback shares, comments) and this
+entry (ae286ee); then the verification's findings on ae286ee: 8b5b1bd (T4's checks follow the
+count, not the type), 54556a2 (the tests that hard-coded float run in double too), 6c5dddc
 (BM_ContactFallback's fallback shares, measured again) and this entry's update. Open question
 23 decided the whole audio path in double. This branch touches neither DESIGN.md nor the ADRs:
-ADR-0003, accepted and merged as ab035f8 with the OKs of 160c4df, carries DESIGN.md's precision
+ADR-0003, accepted and merged as 2b95c0a with the OKs of 7789aeb, carries DESIGN.md's precision
 lines (L77, L523, L543, L634 and L726, which repeats CLAUDE.md's rule). Every core class was
 already a template on its sample type, so the default build is now the double instantiation that
 the old `double` preset built: no core code changed.
 
-Merged into `milestone/m3` as 80610cb. Its code is c938620's, since `milestone/m3` had changed
-only docs since fbf823b. On the merged tree: ctest (dev, double) 350/350; pytest 536 passed and
+Merged into `milestone/m3` as 2ef2ab9. Its code is 0189634's, since `milestone/m3` had changed
+only docs since 7de17bb. On the merged tree: ctest (dev, double) 350/350; pytest 536 passed and
 2 skipped; bdsmcore reports double.
 
-- **Build** (41713ad). `bdsm::sample_t` is double unless the CMake option `BDSM_FLOAT` is ON
+- **Build** (dfe0f34). `bdsm::sample_t` is double unless the CMake option `BDSM_FLOAT` is ON
   (`core/include/bdsm/config.hpp`; the option defines `BDSM_FLOAT=1` on `bdsm_core`). `BDSM_DOUBLE` is
   gone. A tree configured before the switch keeps it in its cache, and CMake drops it there with
   a status line, so the main checkout's `build/dev` reconfigures as double; an old command line
@@ -13326,13 +13334,13 @@ only docs since fbf823b. On the merged tree: ctest (dev, double) 350/350; pytest
   Presets: `dev`, `release` and every other preset build double; the `double` preset is now
   `float` (`BDSM_FLOAT=ON`, benchmarks off as before). `bdsmcore.sample_type()` reports "double" by
   default. README says so.
-- **CI** (41713ad). `.github/workflows/ci.yml`: `double-audits` became `float` (the float
+- **CI** (dfe0f34). `.github/workflows/ci.yml`: `double-audits` became `float` (the float
   preset's ctest) and `python-double` became `python-float` (bdsmcore with `BDSM_FLOAT` in
   `build/venv-float`, checked to report "float", then `pytest -m "not slow"`); the `python` job
   now checks that the default bdsmcore reports "double". `scripts/ci_local.sh`: the jobs `float`
   and `python-float` replace `double` and `python-double`, in the default list too, and `python`
   makes the same check. Every other job builds the default, double.
-- **Tests that assumed float** (41713ad, a79051e, 8bb3aa1).
+- **Tests that assumed float** (dfe0f34, 8b5b1bd, 54556a2).
   - test_rt's sample-type case accepted either type; it requires double at compile time now
     (float in the float configuration).
   - T4 gave its full count to float, "the float audio path", and a tenth to double. The full
@@ -13345,14 +13353,14 @@ only docs since fbf823b. On the merged tree: ctest (dev, double) 350/350; pytest
     `BDSM_FUZZ_SCENES` from 1 to 49 once float had the tenth (4 scenes or fewer); and the coverage
     checks (banks of more than 4 ports, the generic kernels; of more than 16, the wide banks;
     one-port elements) ran only in the float case, so under the asan preset's 300 scenes they
-    ran nowhere: float had 30, and double, the audio path, never had them. Since a79051e both
+    ran nowhere: float had 30, and double, the audio path, never had them. Since 8b5b1bd both
     cases make the same checks (`check_t4`: at most a fifth of the topologies refused,
     `rejected <= n / 5`; the coverage checks from 50 scenes run up), and the ctest entry
     `T4_fuzz_quick` runs T4 with `BDSM_FUZZ_SCENES=10` (double 10 scenes, float 1), which failed at
-    0c49039.
+    ae286ee.
   - T1 ran double at 48 kHz only; it runs double at 44.1, 48 and 96 kHz, like float.
-  - Tests that hard-coded float (8bb3aa1; the verification's third finding). 41713ad moved none
-    of them off float (d79230c had moved the benchmarks), so they went on checking only the
+  - Tests that hard-coded float (54556a2; the verification's third finding). dfe0f34 moved none
+    of them off float (30071e3 had moved the benchmarks), so they went on checking only the
     float configuration's type. The verification named five, and an audit of every float-only
     instantiation in tests/cpp found the rest. Each runs double now, beside float (T5's case
     noise on `bdsm::sample_t`, like every other T5 case): T5's case noise; the block-size
@@ -13373,9 +13381,9 @@ only docs since fbf823b. On the merged tree: ctest (dev, double) 350/350; pytest
   - No golden digests are committed (T20 is not built, and the suites compare runs with each
     other, never with stored digests or renders), so none was re-baselined. No tolerance needed
     a change: the old `double` preset already ran every test on `bdsm::sample_t` in double, and
-    the tests 8bb3aa1 moved pass in double as written. (This entry said the old preset ran the
+    the tests 54556a2 moved pass in double as written. (This entry said the old preset ran the
     whole suite in double; the tests that hard-coded float stayed float there.)
-- **bdsmcore and bdsmrender** (6ded160). A double bdsmcore bound no float key, so a string_key
+- **bdsmcore and bdsmrender** (dc1d819). A double bdsmcore bound no float key, so a string_key
   scene's `"precision": "float"` rendered in double through `StringKey`. Every build now binds
   the float and the double classes, `StringKeyF`/`StringKeyD`, `BridgeKeyF`/`BridgeKeyD` and
   `CaseNoiseF`/`CaseNoiseD`; `StringKey`, `BridgeKey` and `CaseNoise` are second names of the
@@ -13393,23 +13401,23 @@ only docs since fbf823b. On the merged tree: ctest (dev, double) 350/350; pytest
   works on those samples in place, its curve in double. Nothing is converted, allocated or
   locked on the way; engine.hpp now says so, and an instrument on the core's banks (A5's piano)
   writes its `sample_t` mics into the same buffers the same way.
-- **Benchmarks** (d79230c). The float-hard-coded benchmarks run on `bdsm::sample_t`: the study's
+- **Benchmarks** (30071e3). The float-hard-coded benchmarks run on `bdsm::sample_t`: the study's
   `bench_sample_t.diff`, and what it did not cover or predates (bench_dampers' scene, changed in
-  4f43a83; bench_host_updates; BM_FdnConfigure; BM_SimdDot). The `<double>` twins of BoardBank,
+  07f987a; bench_host_updates; BM_FdnConfigure; BM_SimdDot). The `<double>` twins of BoardBank,
   CaseBank, CaseImpact, ModalBank and FdnTail went, since with double the default they timed
   `<bdsm::sample_t>` twice (124 benchmarks, from 131). Float stays explicit only at the host
   boundary: BM_EngineStub and BM_SafetyLimiter (the facade's float buffers) and the keys' and the
   case bank's float output buffers. check_counters.py follows the names. BM_ContactFallback
   takes the fallback on 1903 of each 2000-step episode in double (0.9515; Apple clang 21 and
   g++-16 on arm64, and x86_64 without FMA), and in float on 1899 (0.9495) on arm64 and 1491
-  (0.7455) on x86_64 without FMA: all above the check's 0.5 (96f5187). This entry and 41713ad's
+  (0.7455) on x86_64 without FMA: all above the check's 0.5 (6c5dddc). This entry and dfe0f34's
   message said 1.0 in float, and check_counters.py's note 1.0 and 0.996 without FMA: figures
-  already stale at d79230c, the float default. compare.py no longer compares two files whose
+  already stale at 30071e3, the float default. compare.py no longer compares two files whose
   contexts name different sample types (bdsm_bench's `bdsm_sample_type`): the names say
   `bdsm::sample_t`, not the type.
 
-**Benchmarks: float default against double default** (release preset; before d79230c, after
-41713ad, the same 124 benchmarks; 8 interleaved rounds of the key ones at 1-minute load
+**Benchmarks: float default against double default** (release preset; before 30071e3, after
+dfe0f34, the same 124 benchmarks; 8 interleaved rounds of the key ones at 1-minute load
 6.8-13.7, other workflows running; real time min / median, and the after/before ratio within
 each round, median [range]; `artifacts/m3-double/bench/`, with every benchmark over 4 rounds at
 load 5.9-42.5)
@@ -13450,37 +13458,37 @@ load 5.9-42.5)
 
 | Test | Result |
 | --- | --- |
-| T4, double (the audio path), 1000 scenes | 991 run (9 redundant rigid topologies rejected), 0 non-finite, 0 energy-bound violations, worst excess 7.8e-6 of the bound, per-step balance 8.7e-14 on converged steps, contact passivity -3.3e-16, 0 unconverged steps and 0 Newton failures in 17.5 M active contact steps; since a79051e the coverage checks too (banks up to 32 ports, 3212 one-port elements on 1284 banks): 10 assertions, 7 before |
+| T4, double (the audio path), 1000 scenes | 991 run (9 redundant rigid topologies rejected), 0 non-finite, 0 energy-bound violations, worst excess 7.8e-6 of the bound, per-step balance 8.7e-14 on converged steps, contact passivity -3.3e-16, 0 unconverged steps and 0 Newton failures in 17.5 M active contact steps; since 8b5b1bd the coverage checks too (banks up to 32 ports, 3212 one-port elements on 1284 banks): 10 assertions, 7 before |
 | T4, float, 100 scenes | 0 rejected, 0 non-finite, 0 violations, worst excess 1.3e-5 of the bound, 2.1 M active contact steps, banks up to 32 ports |
-| T4 at short counts (`BDSM_FUZZ_SCENES`; `T4_fuzz_quick` runs 10) | 1, 10, 20, 40, 49 and 50 pass (a79051e); at 0c49039 all but 50 failed the float case's `0 < 0`. At 300, the asan preset's count, the double case makes the coverage checks: 298 scenes, banks up to 32 ports, 924 one-port elements on 367 banks |
-| The tests moved off float (8bb3aa1), double and float | pass as written, e.g. block-size invariance bit for bit: the key 46 assertions (23 before), FdnTail 56 (28), CaseNoise 42 (21), the 32-line case 8255 (4131); random scenes: double 120 scenes, 13 646 assertions (40, 4515 before) |
+| T4 at short counts (`BDSM_FUZZ_SCENES`; `T4_fuzz_quick` runs 10) | 1, 10, 20, 40, 49 and 50 pass (8b5b1bd); at ae286ee all but 50 failed the float case's `0 < 0`. At 300, the asan preset's count, the double case makes the coverage checks: 298 scenes, banks up to 32 ports, 924 one-port elements on 367 banks |
+| The tests moved off float (54556a2), double and float | pass as written, e.g. block-size invariance bit for bit: the key 46 assertions (23 before), FdnTail 56 (28), CaseNoise 42 (21), the 32-line case 8255 (4131); random scenes: double 120 scenes, 13 646 assertions (40, 4515 before) |
 | T1 at 44.1 / 48 / 96 kHz | double: worst 3.3e-9 / 4.3e-9 / 6.7e-9 cent, T60 error 3.1e-9 / 1.4e-9 / 1.2e-8 %; float: 5.1e-4 / 3.5e-4 / 4.9e-4 cent, 0.046 / 0.027 / 0.062 % (0.1 cent, 1%) |
-| ctest at d79230c (float default, the benchmarks moved) | 349/349 |
-| pytest at 41713ad (double, with fbf823b's bindings and Python tests) | 534 passed |
+| ctest at 30071e3 (float default, the benchmarks moved) | 349/349 |
+| pytest at dfe0f34 (double, with 7de17bb's bindings and Python tests) | 534 passed |
 
-Local CI, `scripts/ci_local.sh`'s commands with `-j 6` on every build and ctest, at 6ded160 (the
-C++ of 41713ad; 30b5d43 changes comments only), other workflows running (load 5-15):
+Local CI, `scripts/ci_local.sh`'s commands with `-j 6` on every build and ctest, at dc1d819 (the
+C++ of dfe0f34; 78c4188 changes comments only), other workflows running (load 5-15):
 
 | Job | Result |
 | --- | --- |
 | apple (dev preset, double, -Werror) | pass: ctest 349/349 in 88 s, no warning |
 | gcc (Homebrew gcc 16, -Werror) | pass: ctest 349/349 |
 | asan (Homebrew clang 23, ASan + UBSan, Debug; T4 300 double and 30 float scenes) | pass: ctest 347/347 in 896 s, 837 of them in T4's double case |
-| rtsan (Homebrew clang 23, RealtimeSanitizer, -Werror) | pass: ctest 347/347, T5 included (its case noise ran `CaseNoise<float>` until 8bb3aa1; `-Wfunction-effects` and the RTSan runtime covered `CaseNoise<double>` through test_case_noise) |
+| rtsan (Homebrew clang 23, RealtimeSanitizer, -Werror) | pass: ctest 347/347, T5 included (its case noise ran `CaseNoise<float>` until 54556a2; `-Wfunction-effects` and the RTSan runtime covered `CaseNoise<double>` through test_case_noise) |
 | float (the float preset) | pass: ctest 347/347 |
 | python (default bdsmcore) | pass: sample type double; pytest 536 passed, 2 skipped (by design on Python 3.12); reference renders |
 | python-float (bdsmcore with `BDSM_FLOAT`) | pass: sample type float; pytest 536 passed, 2 skipped |
-| lint (clang-format, ruff, clang-tidy 23) | pass: the same 183 clang-tidy style warnings as at fbf823b (checks newer than CI's clang-tidy 18), 0 errors |
+| lint (clang-format, ruff, clang-tidy 23) | pass: the same 183 clang-tidy style warnings as at 7de17bb (checks newer than CI's clang-tidy 18), 0 errors |
 | universal (arm64 + x86_64, release, -Werror; x86_64 tests under Rosetta) | pass: ctest 349/349 (arm64); all 28 test binaries pass under Rosetta, where x86_64 has no FMA (T4 double: worst excess 5.6e-6 of the bound, per-step balance 3.0e-13); bench_counters passes on an x86_64 bdsm_bench too |
 | bench | pass, comparing nothing (no baseline: above) |
 | not run here | embedded-m7 (no arm-none-eabi-gcc), plugins and plugins-rtsan (no plugin file changed, and the plugin layer uses no `sample_t`), fuzz-full |
 
-After the verification's fixes, at 96f5187 (the commands above, `-j 6`; another workflow's ASan
+After the verification's fixes, at 6c5dddc (the commands above, `-j 6`; another workflow's ASan
 suite running beside them, load 12-42):
 
 | Job | Result |
 | --- | --- |
-| apple (dev preset, -Werror) and float (the float preset), before each of a79051e, 8bb3aa1 and 96f5187 | pass: ctest 350/350 and 348/348 (`T4_fuzz_quick` is the new entry), no compiler warning |
+| apple (dev preset, -Werror) and float (the float preset), before each of 8b5b1bd, 54556a2 and 6c5dddc | pass: ctest 350/350 and 348/348 (`T4_fuzz_quick` is the new entry), no compiler warning |
 | gcc (Homebrew gcc 16, -Werror, -Wshadow) | pass: ctest 350/350 |
 | asan (Homebrew clang 23, ASan + UBSan, Debug) | pass: ctest 348/348 in 1265 s; T4's double case 298 scenes with the coverage checks (10 assertions, 7 before) in 1262 s under the load, `T4_fuzz_quick` 26 s, T5's case noise in double |
 | rtsan (Homebrew clang 23, RealtimeSanitizer, -Werror) | pass: ctest 348/348, T5's case noise in double |
@@ -13493,18 +13501,18 @@ suite running beside them, load 12-42):
 
 - The string kernels written for double (explicit float64x2; the study's x1.69-1.72 on the
   typical scene instead of a plain recompile's x2.06-2.10), in ADR-0003's P5 (the SIMD layer,
-  double first; its 9.1 puts P5 after G3, alongside P3-P4): built as P5a, merged as 190be64 (PR
+  double first; its 9.1 puts P5 after G3, alongside P3-P4): built as P5a, merged as 7d93a24 (PR
   #4); P5's second half, 6.3's layout and kernel changes (the negated columns and plain four-slot
   padding approved on 2026-12-13 as Level 1, signed zeros only), as P5b on `m3/p5b` (its entry
   above), waiting for review.
 - Done (2026-12-11): the double benchmark baseline, `bench/baseline.json`: all 210 benchmarks at
-  f5390db (A6 merged), release preset, `--benchmark_min_time=0.2s --benchmark_repetitions=5`, on
+  2196c33 (A6 merged), release preset, `--benchmark_min_time=0.2s --benchmark_repetitions=5`, on
   mains power. Not quiet by the protocol: the 1-minute load was 4.06 at the start and 3.51 at the
   end (your apps; you said "just run it anyways"). Run-to-run spread over the 5 repetitions
   (coefficient of variation): median 2.27%, p90 3.03%, largest 3.89% (BM_EngineStub/88), none
   above ADR-0002 7.2's 5%, so the repetition count stays 5. The file keeps Google Benchmark's
   machine context without the host name or the executable's path.
-- GitHub Actions runs the switch from the push of 80610cb. `main` has no branch protection (the
+- GitHub Actions runs the switch from the push of 2ef2ab9. `main` has no branch protection (the
   verification read GitHub's API), so the renamed jobs, `float` and `python-float`, replace no
   required check.
 - The Cortex-M7 firmware smoke still instantiates `StringKey<float>` explicitly: the embedded
@@ -13513,13 +13521,13 @@ suite running beside them, load 12-42):
 - A6 (`m3/substep`, in its final fixes) is not on this branch. Its float-tolerance options are
   moot for the default build (open question 23) and apply to the float configuration only. When
   it merges, its float-hard-coded benchmarks move to `bdsm::sample_t` and its tests run in double.
-- From the verification of 0c49039, not defects and not settled here:
+- From the verification of ae286ee, not defects and not settled here:
   - The hosted sanitizers job (ubuntu-24.04, x86-64 without FMA, Debug ASan) now spends its T4
     time on 300 double scenes: 837-929 s here under load, against about 8 minutes for the whole
     T4 when the 300 were float. Its 60-minute timeout probably holds; GitHub has not timed it.
   - windows-msvc had never compiled the double instantiations of the tests on `bdsm::sample_t`.
     Moot since open question 24: Windows went to the backlog, with the C4244 that had failed
-    that job since bd14aaf. CI's linux-gcc uses g++-14 (g++-16 here).
+    that job since 0e3cfa9. CI's linux-gcc uses g++-14 (g++-16 here).
   - The edge stays float: BDSM Piano offers hosts no double-precision processing (the facade's
     I/O is float), the keys and the case write float outputs, and bdsmrender rounds the double
     key's output to float32 before its float64 post-processing (`--hq` decimation): about
@@ -13531,28 +13539,28 @@ suite running beside them, load 12-42):
   - The fuzz trace helper (`BDSM_FUZZ_SEED`, hidden) still traces float unless `BDSM_FUZZ_DOUBLE`
     is set.
 
-### Dampers: the decision's cleanup, and review round 4's findings (A3 follow-up) — merged as fc9d172
+### Dampers: the decision's cleanup, and review round 4's findings (A3 follow-up) — merged as 1440b96
 
-Branch `m3/dampers-cleanup` from d86da9d: 4f43a83 (the fallback and the hybrid out of the
-benchmarks), f6bc718 (round 4's probes in the suite), 81eb38c (finding a: one source for the
-step's dashpot), f0b77cc (finding b: the driver's blocked strings), 3008c1b (findings c and d: the
-layout comparison reaches subnormals and a four-port layout), 352b5a2 (finding e: an asleep
-segment's dashpot terms), 393d17b (the scaled scenes shortened to 600 steps, two comments), this
-entry (bea088b), a626849 (the verification's finding: a value commit takes the dashpot too), this
-entry's update (5ea0b2d), f3cfcb2 (the second verification's three surviving mutants killed),
-0a80790 (the out-of-hook cases and the hook's one owner, documented exactly), this entry's second
-update (0b60078), c222e49 (the third verification's test gap: the moved-and-engaged case checks
-every dashpot term), 838a2c0 (what reads the record's port, and every update that takes a string's
-live constants, documented), this entry's third update (6735369), 4545a9f (what that case leaves
+Branch `m3/dampers-cleanup` from 431827c: 07f987a (the fallback and the hybrid out of the
+benchmarks), eeddc70 (round 4's probes in the suite), 3a1b53d (finding a: one source for the
+step's dashpot), 9a6d9ff (finding b: the driver's blocked strings), ce18c15 (findings c and d: the
+layout comparison reaches subnormals and a four-port layout), 788b7e7 (finding e: an asleep
+segment's dashpot terms), 4277884 (the scaled scenes shortened to 600 steps, two comments), this
+entry (f1001aa), fe52760 (the verification's finding: a value commit takes the dashpot too), this
+entry's update (4e3fb53), 13e84bd (the second verification's three surviving mutants killed),
+ace5574 (the out-of-hook cases and the hook's one owner, documented exactly), this entry's second
+update (29afe63), 4437b5a (the third verification's test gap: the moved-and-engaged case checks
+every dashpot term), 4912b7c (what reads the record's port, and every update that takes a string's
+live constants, documented), this entry's third update (0cd0f83), 387cc44 (what that case leaves
 unchecked: f0's psi_d on unattached strings), and this entry's fourth update. No case of round 4's
-probes fails at d86da9d. The dashpot's arithmetic is unchanged: the round-3 verifier's digest
+probes fails at 431827c. The dashpot's arithmetic is unchanged: the round-3 verifier's digest
 probe (every mode state, port flow and boundary of damped-string scenes, layout and per-bank
 paths, float and double, flush-to-zero on and off) gives 192 of 192 strict digests equal to
-d86da9d's at 81eb38c, and the verification's (the full piano scene driven by a `DamperDriver`, the
-three storages, float and double, flush-to-zero on and off) 120 of 120 equal to d86da9d's and
-bea088b's at a626849.
+431827c's at 3a1b53d, and the verification's (the full piano scene driven by a `DamperDriver`, the
+three storages, float and double, flush-to-zero on and off) 120 of 120 equal to 431827c's and
+f1001aa's at fe52760.
 
-- **The decision's cleanup** (4f43a83). The per-mode-loss fallback and the per-register hybrid
+- **The decision's cleanup** (07f987a). The per-mode-loss fallback and the per-register hybrid
   existed only in `bench/bench_dampers.cpp`, for the cost comparison: `LossFallback`, the scene's
   `dashpot_below` split, `BM_DamperTypical/1` and `/3`, `BM_DamperRelease/1` and `/2`. All removed;
   the scene's damped strings all take the dashpot and the `DamperDriver` owns the commit hook.
@@ -13564,21 +13572,21 @@ bea088b's at a626849.
   test_realtime, which are A2's stimuli for the commit path (modes redesigned in the hook), not the
   fallback; and the per-mode loss's warping factor that `warp_compensate_port`'s comment derives
   the compensation from.
-- **Round 4's probes** (f6bc718): the verifier's probe file for 67c6fc9 passes at d86da9d in all
+- **Round 4's probes** (eeddc70): the verifier's probe file for a5a3fa4 passes at 431827c in all
   four cases (no defect), and is in the suite as `test_dampers_review_r4` ([dampers][A3][probe]):
   three-port damped strings in a layout of port capacity 4 (the damper's Y0 row read with the
   segment's stride P), four-port damped strings in a run, a damper on interior port 0 ahead of the
   hammer port, and a per-bank string with four interior ports and a junction on port 3 (T3 over
   400 audited steps). Mutants M2 (stride ports()), M25 (the interior count one short) and M7
   (clear_interior not clearing slot 3) each fail it.
-- **Finding (a), one source for the step's dashpot** (81eb38c). A run's free terms decided on the
+- **Finding (a), one source for the step's dashpot** (3a1b53d). A run's free terms decided on the
   record's live c (`StringLayout::dashpot_terms` checked `dp.c > 0`; the per-bank path's
   `hybrid_free` read c too), while the effort and the audit followed the cluster's view synced at
   commits, so a c set outside the commit hook ran the free terms without the effort (a direct
   engagement corrected the hammer port's ftilde, which a junction there reads, with no effort to
   match) or the reverse. Now one int decides: `Cluster`'s `StringSlot::dash_port`, the dashpot's
   port while it is engaged and -1 otherwise, set only by `sync_dashpot` at `prepare()` and at each
-  commit of the string (a hook's only, until a626849: below). The free terms (a run's, through
+  commit of the string (a hook's only, until fe52760: below). The free terms (a run's, through
   `free_run`'s new `dash_of`; the per-bank path's, `CBString::hybrid_free_with`), the effort, the
   audit and the run's gate all read it, and the port comes from it, so a port removed outside a
   `prepare()` no longer sends the effort to `e_int[-1]` or the audit to `psi(-1)`. `free_run` reads
@@ -13588,11 +13596,11 @@ bea088b's at a626849.
   the port in a 24-byte `DashSlot` (it would move every array the cluster carves after it);
   `dash_port` uses `StringSlot`'s padding. Tests ([one-source]): a dashpot engaged outside the hook
   runs neither term until its commit, bit for bit as a twin that never set it, in arenas, in a
-  layout with the runs off and in a run, float and double (d86da9d's behaviour, restored as mutants,
+  layout with the runs off and in a run, float and double (431827c's behaviour, restored as mutants,
   fails it: 500 of 600 steps differ); one lifted and then unported outside the hook keeps both terms
   on the synced port, with zero terms and zero damper dissipation, until `prepare()`. The free terms
   or the effort reading the record instead (per bank, in a run) fail them.
-- **Finding (b), commits that cannot succeed** (f0b77cc). The driver staged a damper's unsettled
+- **Finding (b), commits that cannot succeed** (9a6d9ff). The driver staged a damper's unsettled
   strings again with every frame, so a commit that could never succeed (no dashpot port, the port
   removed after `add_string`, a bank that is not prepared) cost a host update at every control
   tick: 41 commits, 40 of them failed, over 40 ticks of equal frames. Now such a string is blocked:
@@ -13603,7 +13611,7 @@ bea088b's at a626849.
   string's) over the 40 ticks, the last host update at the lift's tick, then the port back and the
   string committed; an unprepared bank: blocked for 30 ticks with no host update, lifted after its
   `prepare()`; a commit failing at its tick: counted once, not repeated over 20 ticks.
-- **Finding (c), flush-to-zero that flushed nothing** (3008c1b). Measured: at the scene's own scale
+- **Finding (c), flush-to-zero that flushed nothing** (ce18c15). Measured: at the scene's own scale
   no subnormal arises in test_dampers_layout's 3200 steps, in float or double, and its arena strings
   under flush-to-zero equal their IEEE twin bit for bit, so the case compared nothing flush-to-zero
   changes (the old entry's "not even a sign of zero" held trivially). It cannot at that scale: from
@@ -13618,17 +13626,17 @@ bea088b's at a626849.
   subnormal starting states they differ only in a zero's sign on 1 step (float, 1e-39) and on all
   600 (double, 1e-309); the other scales agree bit for bit. A new case pins the allowance itself:
   +0.0 against -0.0 passes; a zero against a subnormal, two NaNs or a one-ulp change does not.
-- **Finding (d), a layout whose ports() is not the strings' P** (f6bc718 and 3008c1b): round 4's
+- **Finding (d), a layout whose ports() is not the strings' P** (eeddc70 and ce18c15): round 4's
   probe case 1, and test_dampers_layout's comparison in a layout of port capacity 4, whose snapshot
   now includes each interior port's ftilde (the dashpot's correction there reaches this scene's step
   through no solver port). M2 fails both.
-- **Finding (e), the asleep branch** (352b5a2): unreachable from a cluster until string sleep
+- **Finding (e), the asleep branch** (788b7e7): unreachable from a cluster until string sleep
   (A4), so a new case drives `free_run<3, false, true>` with an asleep mask: four damped strings in a
   layout (two dashpots engaged), two asleep, every boundary moving, against twins in arenas running
   `ModalBank::free_pass` and `CBString::hybrid_free`: R0, each ftilde, the free flows and the
   record's f0 and s equal bit for bit, and an asleep engaged string's s is not zero. M24 (the asleep
   branch without the dashpot terms) fails it; A4 only has to pass the mask.
-- **The verification's finding: value commits** (a626849). Finding (a)'s view was synced only at a
+- **The verification's finding: value commits** (fe52760). Finding (a)'s view was synced only at a
   hook's commit (`if (has(kind, kStagedHook)) sync_dashpot(s)`), though its comments said at every
   commit. A commit staged as a value (`set_string_impedance`, or `update_string_impedances`, A2's
   compatible form for strings whose constants changed) takes the string's Z' into its record and
@@ -13636,7 +13644,7 @@ bea088b's at a626849.
   hook commit. A dashpot engaged outside the hook (`CBString::set_dashpot`) and committed that way
   stepped with neither term: the verifier's probe gives T3 2.44e-7 after the change, in arenas and
   in a run, against 4.22e-16 through the hook (pre-existing in kind: 3.21e-5 in arenas at
-  d86da9d). A lifted one kept both terms, as exact zeros, with `string_dashpot_engaged` true. Now
+  431827c). A lifted one kept both terms, as exact zeros, with `string_dashpot_engaged` true. Now
   `commit_staged` syncs every committed string; the probe gives 4.22e-16 on the value paths
   (3.7e-16 lifting), and `set_dashpot` with no commit at all (the misuse its doc warns of) is
   unchanged. Tests ([one-source], two new cases in test_dampers_review_r4): a dashpot engaged
@@ -13648,16 +13656,16 @@ bea088b's at a626849.
   strings on a board, two engaged and lifted that way by one `update_string_impedances` at step
   40: 6.5e-16 in arenas and in a run (5.2e-8 before). The `DamperDriver` commits through the hook
   and is unaffected.
-- **The second verification's leftovers** (f3cfcb2, 0a80790). The verification of 5ea0b2d found the
+- **The second verification's leftovers** (13e84bd, ace5574). The verification of 4e3fb53 found the
   branch clean but for three surviving mutants that are not equivalent, and docs narrower than the
   code.
-  - Tests (f3cfcb2: three new cases of test_dampers_review_r4 and one extended; the cluster cases
+  - Tests (13e84bd: three new cases of test_dampers_review_r4 and one extended; the cluster cases
     in arenas, a layout with the runs off and a run, float and double). A blocked string whose
     damper returns to the c it last took has nothing pending and is no longer blocked: the driver
     clearing the block only for unsettled strings left `blocked(0)` true and `blocked_strings()` 1.
     A dashpot moved outside `prepare()` keeps its effort on the synced port: moved onto the hammer
     port (its spring-damper's solver port), off the string, or re-set on its own port, the three
-    agree bit for bit over 400 steps, where an effort at the record's port (d86da9d's form) zeroes
+    agree bit for bit over 400 steps, where an effort at the record's port (431827c's form) zeroes
     the spring-damper's effort and differs at all 300 steps after the move. A dashpot moved and
     engaged outside `prepare()` is audited on the synced port: the damper dissipation equals
     `CBString::dashpot_dissipation(record, T, flow_end(1))` bit for bit at all 43 audited steps,
@@ -13667,7 +13675,7 @@ bea088b's at a626849.
     effort's mutant writes `e_int[-1]`, a slot no step reads (the last of the previous string's
     effort row, or of the last string's external-effort row): that form is equivalent in effect
     (the twin with the port removed differs at 0 of 300 steps), and only a moved port shows it.
-  - Docs (0a80790): what reaches the step outside the commit hook. The view
+  - Docs (ace5574): what reaches the step outside the commit hook. The view
     (`StringSlot::dash_port`) is the only thing that waits for a string's commit or `prepare()`; its
     comment called those "the points at which the cluster takes a string's new constants", true only
     within the contract (every change of c in the hook). The terms' coefficients are the record's at
@@ -13685,23 +13693,23 @@ bea088b's at a626849.
     verifier's probe, `commits()`, `failed_commits()` and `blocked_strings()` all 0). The driver's
     and the cluster's docs now say that this is outside the driver's contract and that two clients
     need a dispatcher.
-- **The third verification's findings** (c222e49, 838a2c0, 4545a9f). The verification of 0b60078
+- **The third verification's findings** (4437b5a, 4912b7c, 387cc44). The verification of 29afe63
   found the branch clean (every CI job green, the three mutants killed) but for a test gap and two
   doc statements, all about uses outside the contract (a port moved outside `prepare()`, a c set
   outside the hook).
-  - Tests (c222e49). The moved-and-engaged case, the only one in which the record's port (0) and
+  - Tests (4437b5a). The moved-and-engaged case, the only one in which the record's port (0) and
     the view's (1) differ while g > 0, checked the audit alone, against the record the step wrote,
     so the free terms and the effort could read the record's port and pass: the verifier's V2c
     (the cluster's effort sum skipping the record's port) and V4 (`CBString::dashpot_free` taking
     it) passed all 14 cases and the whole dev suite, and V2e (the same skip inside
-    `CBString::dashpot_effort`) all 14 cases, though each differs from 0b60078 at every step after
+    `CBString::dashpot_effort`) all 14 cases, though each differs from 29afe63 at every step after
     the move. The case now checks every step bit for bit from public values: the free terms on
     port 1 (f0 is port 1's start flow, s = f0 + ftilde_1, and ftilde_0 is corrected with Y0's row
     1) and the effort there, seen in string 0's reaction (`reaction_of` with the live Z', R0 and G',
     the spring-damper's effort e_0, and e_1 = -g (s - G_d delta + Y0(1, 0) e_0), written out rather
     than computed by `CBString::dashpot_effort`). The f0 and ftilde_0 checks go beyond the
-    verifier's two. Each mutant below, applied alone to a sandbox copy of 0b60078 (the test object
-    deleted, rebuilt and its hash checked), passes all 14 cases of 0b60078's file and its whole
+    verifier's two. Each mutant below, applied alone to a sandbox copy of 29afe63 (the test object
+    deleted, rebuilt and its hash checked), passes all 14 cases of 29afe63's file and its whole
     suite (347/347, benchmarks off), and fails the new case at 200 of 300 steps (every step after
     the move) in all six configurations (arenas, a layout with the runs off, a run; float, double),
     at the checks of the term it changes: the effort check for V2c, V2e and the effort's Y0 row
@@ -13711,9 +13719,9 @@ bea088b's at a626849.
     `V_SS_audit_record_port` and `V_DRV_block_after_settled` stay killed; `SPLIT_effort_record_c`
     passes both files (equivalent). Not covered: f0's constraint-mode part psi_d v_b is zero on
     these unattached strings, so psi_d taken at the record's port (V8) passes all 14 cases before
-    and after c222e49, whose comments claimed the start flow whole; 4545a9f corrects them (open
+    and after 4437b5a, whose comments claimed the start flow whole; 387cc44 corrects them (open
     below).
-  - Docs (838a2c0). `StringSlot::dash_port`'s comment said that no step reads the record's port;
+  - Docs (4912b7c). `StringSlot::dash_port`'s comment said that no step reads the record's port;
     the string's live Y' does whenever g > 0 (`CBString::Y`), and a step reads it through `Yc`: an
     audited step's prediction error, a contact entry evaluated on demand, the contact freeze. A
     probe: string 1 engaged outside the hook, with no update, differs from its twin in the
@@ -13738,8 +13746,8 @@ bea088b's at a626849.
   rises: a gate left open, behind which each string decides), M16 (`kFused<P>` for P <= 2 only: the
   two-pass form of the same arithmetic) and M12 (`finish_init` not resetting the dashpot record:
   every record already starts as `CBDashpot{}`, from `Arena::alloc` or `reset_storage`; a test
-  comment said the arena zeroes them, now corrected). The verification at 5ea0b2d left three more
-  surviving, none equivalent, which f3cfcb2's cases kill (above): the driver clearing a block only
+  comment said the arena zeroes them, now corrected). The verification at 4e3fb53 left three more
+  surviving, none equivalent, which 13e84bd's cases kill (above): the driver clearing a block only
   for unsettled strings (`V_DRV_block_after_settled`), the effort at the record's port
   (`SPLIT_effort_record_port`) and the audit's end flow at the record's port
   (`V_SS_audit_record_port`). Each, applied alone with the test object deleted and rebuilt, fails
@@ -13747,33 +13755,33 @@ bea088b's at a626849.
   with the source restored and rebuilt all 14 cases pass. The verifier's `SPLIT_effort_record_c`
   (the effort skipped while the record's c is 0) survives them too, equivalent in effect: the
   effort it skips is a zero (g = 0), and only that zero's sign differs. The verification at
-  0b60078 left three more surviving, none equivalent: the effort's sum skipping the record's port,
+  29afe63 left three more surviving, none equivalent: the effort's sum skipping the record's port,
   in the cluster (V2c) or in its kernel (V2e), and `CBString::dashpot_free` taking it (V4).
-  c222e49's checks kill them, and three variants of the same kind (V5-V7; above). V8 (f0's psi_d
+  4437b5a's checks kill them, and three variants of the same kind (V5-V7; above). V8 (f0's psi_d
   at the record's port) survives, equivalent on the unattached strings of the case (open below).
-- **Tests** (at 393d17b): ctest 344/344 in the dev preset and 342/342 in the double preset; pytest
+- **Tests** (at 4277884): ctest 344/344 in the dev preset and 342/342 in the double preset; pytest
   535 passed and 2 skipped; the pinned clang-format is clean; clang-tidy (Homebrew LLVM, the lint
   job's command) reports nothing on the changed lines. With `scripts/ci_local.sh`'s settings on the
   12 damper, layout, cluster and host-update test executables: asan (address and undefined, Homebrew
   clang) and rtsan (Homebrew clang, `-DBDSM_WERROR=ON`) pass with no report, and GCC 16 builds the
   whole tree with `-DBDSM_WERROR=ON` and passes them. test_dampers_layout takes 2.0 s in the dev
-  preset (0.4 s before) and 198 s under asan. At a626849: ctest 346/346 in the dev preset and
+  preset (0.4 s before) and 198 s under asan. At fe52760: ctest 346/346 in the dev preset and
   344/344 in the double preset; asan and rtsan (the same settings) pass the whole suite, 344/344
   each, with no report; GCC 16 with `-DBDSM_WERROR=ON` builds and passes test_dampers_review_r4,
   test_dampers, test_cluster and test_host_updates; pytest 535 passed and 2 skipped; the pinned
-  clang-format is clean. At 0a80790: ctest 349/349 in the dev preset and 347/347 in the double
+  clang-format is clean. At ace5574: ctest 349/349 in the dev preset and 347/347 in the double
   preset; asan and rtsan (the same settings) pass the 12 damper, layout, cluster and host-update
   test executables with no report (test_dampers_layout 207 s under asan); pytest 535 passed and 2
-  skipped; the pinned clang-format is clean. At 838a2c0: ctest 349/349 in the dev preset and
+  skipped; the pinned clang-format is clean. At 4912b7c: ctest 349/349 in the dev preset and
   347/347 in the double preset; test_dampers_review_r4 builds with GCC 16 and with Homebrew clang's
   rtsan, both `-DBDSM_WERROR=ON`, and passes there and under asan (address and undefined) with no
-  report; pytest 535 passed and 2 skipped; the pinned clang-format is clean. At 4545a9f (comments
+  report; pytest 535 passed and 2 skipped; the pinned clang-format is clean. At 387cc44 (comments
   only): ctest 349/349 in the dev preset; pytest 535 passed and 2 skipped.
-- **Benchmarks** (release, M2 Pro, 10 interleaved rounds of d86da9d and 393d17b, load 3.5-4.3;
+- **Benchmarks** (release, M2 Pro, 10 interleaved rounds of 431827c and 4277884, load 3.5-4.3;
   min / median, µs per sample, per event for `BM_DamperRelease`; each commit's own runs are in its
   message). A 48 kHz core is 20.83 µs: the typical scene now reads 21.56 / 22.03 (103.5% / 105.8%).
 
-  | benchmark | d86da9d | 393d17b |
+  | benchmark | 431827c | 4277884 |
   | --- | --- | --- |
   | BM_DamperTypical/0 (pedal up, 308 dashpots engaged) | 21.99 / 22.58 | 21.56 / 22.03 |
   | BM_DamperTypical/2 (pedal down) | 19.76 / 20.04 | 19.87 / 20.15 |
@@ -13785,19 +13793,19 @@ bea088b's at a626849.
   | BM_DamperRelease/0 (µs per pedal event) | 23.08 / 23.69 | 23.23 / 23.72 |
 
   The scenes are unchanged within the noise but the typical one, which read 1-2% faster in each of
-  this branch's runs (81eb38c's and f0b77cc's messages have the others). The driver's check of a
-  string before staging it costs a pedal event at most about 0.5 µs (f0b77cc's run; 0.15 µs at the
+  this branch's runs (3a1b53d's and 9a6d9ff's messages have the others). The driver's check of a
+  string before staging it costs a pedal event at most about 0.5 µs (9a6d9ff's run; 0.15 µs at the
   minimum here), under 0.1% of a 32-sample tick.
 
-  a626849 against bea088b (10 interleaved rounds, load 3.3-6.3, then 20 rounds of the commit paths
+  fe52760 against f1001aa (10 interleaved rounds, load 3.3-6.3, then 20 rounds of the commit paths
   alone, load 4.8-11.0; min / median, µs per update in the table): the scenes above and the hook
   commits are unchanged within the noise (`BM_DamperTypical/0` 21.35 / 24.00 → 21.41 / 22.05,
-  `BM_DamperRelease/0` 23.13 / 24.16 → 22.91 / 23.47; all rows are in a626849's message). A value
+  `BM_DamperRelease/0` 23.13 / 24.16 → 22.91 / 23.47; all rows are in fe52760's message). A value
   commit now reads the string's dashpot record, about 1.5-2 ns per string: nothing measurable on
   one string, 0.3-0.7 µs on a pedal event of 362 strings committed as values, about 0.1% of a
   32-sample tick.
 
-  | benchmark | bea088b | a626849 | 20 rounds: bea088b | a626849 |
+  | benchmark | f1001aa | fe52760 | 20 rounds: f1001aa | fe52760 |
   | --- | --- | --- | --- | --- |
   | BM_HostUpdateCompat<float>/0 (one string, compatible form) | 0.788 / 0.808 | 0.786 / 0.803 | 0.773 / 0.833 | 0.785 / 0.827 |
   | BM_HostUpdateRows<float>/32/1/1 (one string, a value) | 0.201 / 0.214 | 0.198 / 0.212 | 0.205 / 0.225 | 0.204 / 0.229 |
@@ -13848,29 +13856,29 @@ bea088b's at a626849.
     unnoticed: its commits never run, so each frame stages its changed strings again and each
     control tick spends a host update on them, for as long as frames come (the second
     verification's probe: 40 host updates over 40 ticks, with `commits()`, `failed_commits()` and
-    `blocked_strings()` all 0). Outside the driver's contract, and documented so now (0a80790); M4's
+    `blocked_strings()` all 0). Outside the driver's contract, and documented so now (ace5574); M4's
     tension needs a dispatcher (above).
 - **Renders:** none (no audio change).
 
-### Dampers: the dashpot's cost, and round 3's two failing probes (A3 follow-up) — merged as cb5d1b6
+### Dampers: the dashpot's cost, and round 3's two failing probes (A3 follow-up) — merged as 38c6b5d
 
 Update at the merge: the user decided on 2026-12-06 (before this entry was merged) that the
 physical dampers stay whatever they cost; the cost decision below is closed, the fallback and
 hybrid numbers are kept only as the record of that comparison, and a follow-up removes their
-benchmark code (done: 4f43a83, above). The verifier re-measured on a quieter machine: 21.69 /
+benchmark code (done: 07f987a, above). The verifier re-measured on a quieter machine: 21.69 /
 21.98 µs per sample (104-106% of a 48 kHz core) for the typical scene.
 
-Branch `m3/dampers-cost` from c478d06: e15d8e2 (the probes), 8bdf4f3 (the three-port kernel),
-54adfc1 (the dashpot records), 137a054 (the effort rows' clearing), and this entry. Nothing is
+Branch `m3/dampers-cost` from 1fa0c9b: b349d05 (the probes), 8c8d987 (the three-port kernel),
+8a07ee6 (the dashpot records), 5bad5c6 (the effort rows' clearing), and this entry. Nothing is
 switched: the dashpot stays the damper, as ADR-0002 Q3 was accepted; the fallback and the hybrid
-existed in the benchmark only (removed by 4f43a83).
+existed in the benchmark only (removed by 07f987a).
 
 **The cost decision that came back to the user (Q3), now closed (see above).** Typical playing
 (`BM_DamperTypical`: the real piano strings, 468 strings and 18 600 modes, pedal up, 8 keys held,
 308 dashpots engaged, every string awake), µs per sample, min / median of 8 interleaved rounds
-against c478d06 (load 5.0-8.2 from other jobs); a 48 kHz core is 20.83 µs:
+against 1fa0c9b (load 5.0-8.2 from other jobs); a 48 kHz core is 20.83 µs:
 
-| scene | c478d06 | now | now, share of a 48 kHz core (min / median) |
+| scene | 1fa0c9b | now | now, share of a 48 kHz core (min / median) |
 | --- | --- | --- | --- |
 | dashpot | 36.86 / 37.55 | 22.09 / 22.73 | 106% / 109% |
 | per-mode loss fallback | 18.82 / 18.90 | 18.29 / 18.68 | 88% / 90% |
@@ -13888,7 +13896,7 @@ plugin, which the 70% budget (Q2) has to hold as well.
   four-lane vector operation; the eight-lane loops of one or two ports were not affected). The
   same had made the fused three-port pass measure slower than two passes when the layout was built.
 - **Built:**
-  - Round 3's two probes, now in `test_dampers_review_r3` with two more cases (e15d8e2):
+  - Round 3's two probes, now in `test_dampers_review_r3` with two more cases (b349d05):
     `Cluster::update_string_impedances` staged each listed string's current Z as a value, so a
     damper hook pending for that string ended with its pre-hook Z beside its post-hook G' and Y'
     (T3 1.4e-11 to 1.5e-10 after the update at notes 21, 36, 48). A listed string with a hook
@@ -13898,7 +13906,7 @@ plugin, which the 70% budget (Q2) has to hold as well.
     the cluster dropped (`prepare()`, a failed update, staging refused while unprepared): a damper
     is now unsettled until each of its strings has taken its c (the hook sets applied = target),
     and an equal frame stages the others again (staging is idempotent).
-  - A fused one-pass kernel for three-port strings (8bdf4f3): four-lane chunks keep their lane
+  - A fused one-pass kernel for three-port strings (8c8d987): four-lane chunks keep their lane
     loop a loop under clang (`BDSM_LANES_AS_LOOP` in `mode_kernels.hpp`, a loop pragma; no effect on
     other compilers), so each operation is one four-lane vector, and `StringLayout::kFused<P>` is
     P <= 3. The eight-lane loops are left as they were (the hint would keep their partial sums in
@@ -13906,7 +13914,7 @@ plugin, which the 70% budget (Q2) has to hold as well.
     stays written in the loops, because moving it into a helper or a lambda changed what clang
     made of the eight-lane loops. ModalBank's three- and four-port kernels (the per-bank path)
     vectorize the same way now.
-  - The dashpot's per-string terms from contiguous records (54adfc1): `CBString` holds its
+  - The dashpot's per-string terms from contiguous records (8a07ee6): `CBString` holds its
     `CBDashpot` by pointer, its own or its StringLayout segment's (`StringLayout::dash_`, carved
     last); `StringLayout::free_run<P, Full, Dash>` adds an engaged dashpot's free terms after the
     hybrid terms from the layout's rows (the same `CBString::dashpot_free` on the same values);
@@ -13914,7 +13922,7 @@ plugin, which the 70% budget (Q2) has to hold as well.
     string's terms, the solver efforts and its delta, which no other string's apply changes), so a
     kernel no longer waits on its string's effort. An engaged dashpot's terms went from about 9 to
     about 4 ns per string per sample.
-  - Found on the way, for every cluster (137a054): `apply_phase` cleared each string's interior
+  - Found on the way, for every cluster (5bad5c6): `apply_phase` cleared each string's interior
     efforts with a loop that clang compiled to a call of `bzero` per string (`memset` and `bzero`
     took 4% of a profile of the typical scene). `Cluster::clear_interior` writes the row's first
     four slots inline (one 32-byte store; slots past the string's interior ports are never read)
@@ -13924,9 +13932,9 @@ plugin, which the 70% budget (Q2) has to hold as well.
   strings in a layout on a two-axis board, dampers with hammer and damper ports, engagement
   changes at ticks and at note-on samples, hammer-port efforts; layout and per-bank paths, float
   and double, audited or not, flush-to-zero on and off) gives the same digest of every mode state,
-  port flow and boundary at c478d06 as at 8bdf4f3, 54adfc1 and 137a054 (16 of 16 each). The
+  port flow and boundary at 1fa0c9b as at 8c8d987, 8a07ee6 and 5bad5c6 (16 of 16 each). The
   two-port kernels compile to the instructions they had.
-- **Tests** (at 137a054: ctest 300/300 in the dev preset, 298/298 in the double preset; pytest 530
+- **Tests** (at 5bad5c6: ctest 300/300 in the dev preset, 298/298 in the double preset; pytest 530
   passed and 2 skipped; the asan preset (address and undefined) passes test_dampers_layout,
   test_dampers, test_dampers_rt, test_dampers_review_r3, test_string_layout, test_cluster and
   test_host_updates with no sanitizer report; the pinned clang-format is clean):
@@ -13950,10 +13958,10 @@ plugin, which the 70% budget (Q2) has to hold as well.
     (`test_string_layout`: random and mixed scenes with one to four ports, non-finite efforts,
     asleep segments, flush-to-zero) now run the fused three-port pass and pass unchanged.
 - **Benchmarks** (release, M2 Pro, interleaved rounds; min / median, µs per sample unless stated).
-  Each step against the one before, 8 rounds each: c478d06 → 8bdf4f3 → 54adfc1 (load 4.3-9.4),
-  and 54adfc1 → 137a054 with c478d06 again (load 5.0-8.2):
+  Each step against the one before, 8 rounds each: 1fa0c9b → 8c8d987 → 8a07ee6 (load 4.3-9.4),
+  and 8a07ee6 → 5bad5c6 with 1fa0c9b again (load 5.0-8.2):
 
-  | benchmark | c478d06 | three-port kernel | dashpot records | effort rows (now) |
+  | benchmark | 1fa0c9b | three-port kernel | dashpot records | effort rows (now) |
   | --- | --- | --- | --- | --- |
   | BM_DamperTypical/0 (dashpot) | 36.56 / 37.44 | 24.17 / 25.00 | 22.56 / 23.32 | 22.09 / 22.73 |
   | BM_DamperTypical/1 (per-mode loss) | 18.82 / 19.14 | 18.62 / 19.17 | 18.54 / 18.93 | 18.29 / 18.68 |
@@ -13971,21 +13979,21 @@ plugin, which the 70% budget (Q2) has to hold as well.
   | BM_StringKey/3/0 (µs per 48 samples) | 23.18 / 23.45 | 21.60 / 22.02 | 21.75 / 21.96 | 21.10 / 21.81 |
   | BM_ModalBank<float>/96/3 (ns) | 74 / 76 | | 63 / 64 | 62 / 63 |
 
-  In the last run c478d06 read 36.86 / 37.55 (dashpot), 18.82 / 18.90 (fallback), 33.38 / 34.43
+  In the last run 1fa0c9b read 36.86 / 37.55 (dashpot), 18.82 / 18.90 (fallback), 33.38 / 34.43
   (pedal down), 31.55 / 32.32 (hybrid), 15.69 / 15.83 (PianoScaleCluster), 15.88 / 16.30
   (PianoScaleTwoAxis): the summary table above is that run. BM_ModalBank<float>/96/4 is unchanged
   (71 / 73 → 71 / 74 ns at the kernel commit). Between the kernel commit and the records, the runs
-  without a dashpot read 1-2% slower although they compile to the same instructions: the 8bdf4f3
+  without a dashpot read 1-2% slower although they compile to the same instructions: the 8c8d987
   build with only an unused block of the records' size carved at the same place in the layout
   reads the same (aligned builds, 10 rounds: BM_PianoScaleCluster 15.96 → 16.29 with the block,
-  16.29 at 54adfc1; BM_PianoScaleTwoAxis 16.37 → 16.69, 16.72; BM_DamperStrings/0 16.26 → 16.62,
+  16.29 at 8a07ee6; BM_PianoScaleTwoAxis 16.37 → 16.69, 16.72; BM_DamperStrings/0 16.26 → 16.62,
   16.66), so it is where the arena puts the cluster's arrays after the layout; the effort rows'
   clearing then won it back. A pedal event (BM_DamperRelease/0) costs about 0.6 µs (3%) more than
-  at c478d06, 3.5% of a 32-sample tick.
+  at 1fa0c9b, 3.5% of a 32-sample tick.
 - **Open:**
   - **The cost (your decision, Q3):** dashpot 22.1, per-mode loss 18.3, hybrid 20.4, pedal down
     19.9 µs per sample (min), against 20.8 for a 48 kHz core. What is left of the gap (3.8 µs),
-    roughly, from `sample` profiles of the typical scene and the fallback's at 54adfc1: the damped
+    roughly, from `sample` profiles of the typical scene and the fallback's at 8a07ee6: the damped
     strings' free pass +1.9 µs (the engaged dashpots' free terms and the three-port hybrid terms),
     the run's dashpot efforts 1.1 µs, the three-port kernels +0.6 µs (one more weight column and
     three more multiply-adds per mode, inherent to a port), the rest small.
@@ -13996,30 +14004,30 @@ plugin, which the 70% budget (Q2) has to hold as well.
     read them), and the re-engaging tick would recompute them with a dot product in the kernel's
     lane order. Estimated gain: a lifted damped string would cost what a two-port string does,
     about 0.2 µs pedal up (46 lifted strings) and 1.5 µs pedal down (354).
-- **Renders:** none (no audio changes: the digests are c478d06's).
+- **Renders:** none (no audio changes: the digests are 1fa0c9b's).
 
-### Dampers: cluster.hpp clang-format clean, whole file (A3 review fix) — merged as 1c1b5e9
+### Dampers: cluster.hpp clang-format clean, whole file (A3 review fix) — merged as 58d0e01
 
 - **Defect** (from the A3 verification): A3's new `RunSlot::engaged` in `cluster.hpp` moved the
   trailing-comment alignment of the unchanged line above it, `RunSlot::ports`: the pinned
   clang-format (the 23.1.5 wheel of pyproject's dev group, `AlignTrailingComments`) wants
   `int ports = 1;    //`. CI's lint step runs that wheel with `--dry-run --Werror` on every tracked
-  C++ file, whole, so it failed on that line (`cluster.hpp:1004` at 9ac79ac). A3 had checked only
+  C++ file, whole, so it failed on that line (`cluster.hpp:1004` at 3504ba3). A3 had checked only
   the lines it changed; Homebrew clang-format 23.1.6 flags the same line. The step was red before
-  A3 too: A2's merge (c133816) left 87 violations, 24 in `cluster.hpp` and 63 in four files A3
-  does not touch (Open); at efb37e1, just before that merge, it was clean. At 9ac79ac it reports
-  88. The CI status table (at 328099d, M0-M2) and the M3 status line (green at ae2c25d) predate A2.
-- **Fix** (c9f37f6, `cluster.hpp`): the file formatted whole with the pinned wheel, which clears
+  A3 too: A2's merge (b0da368) left 87 violations, 24 in `cluster.hpp` and 63 in four files A3
+  does not touch (Open); at 8aa55f7, just before that merge, it was clean. At 3504ba3 it reports
+  88. The CI status table (at 8b088df, M0-M2) and the M3 status line (green at e8c6348) predate A2.
+- **Fix** (6612d74, `cluster.hpp`): the file formatted whole with the pinned wheel, which clears
   A3's line and A2's 24 (lines over 110 columns broken, trailing comments and two pointer tables
   aligned). Whitespace only: with spaces, tabs and newlines removed the file is byte-identical to
-  9ac79ac's, and `bench/bench_dampers.cpp` compiled with the dev preset's flags (-O2 -g -DNDEBUG)
+  3504ba3's, and `bench/bench_dampers.cpp` compiled with the dev preset's flags (-O2 -g -DNDEBUG)
   against either header gives a byte-identical `__text` section.
-- **Regression guard** (c9f37f6, `tests/python/test_clang_format.py`): pytest runs CI's check, the
+- **Regression guard** (6612d74, `tests/python/test_clang_format.py`): pytest runs CI's check, the
   same wheel (`clang_format.get_executable`) with `--dry-run --Werror` on the files
   `git ls-files '*.cpp' '*.hpp'` lists, whole, in 0.7 s. It fails on any violation outside a table
-  of A2's four files with their counts at c8cc3ba; a count may only fall, and a file that is clean
+  of A2's four files with their counts at 4bb2aec; a count may only fall, and a file that is clean
   must leave the table.
-- **Tests:** the guard alone, at 9ac79ac, fails on `cluster.hpp` lines 517, 1004 (A3's), 1038, ...,
+- **Tests:** the guard alone, at 3504ba3, fails on `cluster.hpp` lines 517, 1004 (A3's), 1038, ...,
   3060 (25 violations). With the fix it passes; with only `RunSlot::ports`' old alignment put back
   it fails on line 1005 alone; a lowered count, a clean file left in the table and a listed file
   dropped from it each fail. dev ctest 273/273; pytest 530 passed and 2 skipped; double 271/271;
@@ -14036,7 +14044,7 @@ plugin, which the 70% budget (Q2) has to hold as well.
   - The guard runs CI's lint check in `uv run pytest`, which CLAUDE.md runs before every commit.
     Say if you would rather keep it in CI's lint job only (then delete the test).
 
-### Dampers: the test harness under -Wfunction-effects (A3 review fix) — merged as 1c1b5e9
+### Dampers: the test harness under -Wfunction-effects (A3 review fix) — merged as 58d0e01
 
 - **Defect** (from the A3 verification): `tests/cpp/test_dampers.cpp` did not compile with `-Werror`
   under clang 20 or later. Its `MiniPiano` is a `ControlSink`, so its callbacks run inside
@@ -14048,16 +14056,16 @@ plugin, which the 70% budget (Q2) has to hold as well.
   `scripts/ci_local.sh` rtsan and apple. A3's runs (dev, double, asan) had no `-Werror` and printed
   them as warnings. The core damper code was not at fault (test_dampers_rt passes under
   RealtimeSanitizer).
-- **Fix** (6d97456, `test_dampers.cpp`): the three callbacks are BDSM_NONBLOCKING and write into
+- **Fix** (20457bf, `test_dampers.cpp`): the three callbacks are BDSM_NONBLOCKING and write into
   `Trace`s, storage sized up front ($2^{18}$ samples, 5.46 s at 48 kHz, and one entry per tick) and
   written through a raw pointer, as `bdsmtest::Recorder` does; a write past the end sets a flag, and
   `play()` requires that none was set. `lift_times` is gone.
-- **Regression guard** (6d97456, `tests/cpp/CMakeLists.txt`): every test in `tests/cpp` compiles with
+- **Regression guard** (20457bf, `tests/cpp/CMakeLists.txt`): every test in `tests/cpp` compiles with
   `-Werror=function-effects` where the compiler has the flag, whatever `BDSM_WERROR` says, so a plain
   dev build stops, as CI's rtsan job would, at a sink, hook or callback that a test hands to
   BDSM_NONBLOCKING code and that is not nonblocking. Nothing changes for the core, the benchmarks, the
   bindings or the plugin, nor for GCC, MSVC or clang before 20.
-- **Tests:** with the guard alone, at fd40de0, `cmake --build --preset dev` fails on the 6 errors and
+- **Tests:** with the guard alone, at f286600, `cmake --build --preset dev` fails on the 6 errors and
   `ctest --preset dev` reports `test_dampers_NOT_BUILT` (262 of 263 pass). With the fix: dev 273/273
   and pytest 529 passed and 2 skipped; rtsan (Homebrew clang 23, `-DBDSM_WERROR=ON`, a fresh tree)
   271/271; apple (the dev preset with `-DBDSM_WERROR=ON`, Apple clang 21, a fresh tree) 273/273; asan
@@ -14071,17 +14079,17 @@ plugin, which the 70% budget (Q2) has to hold as well.
 - **Open:** the guard makes one warning an error in plain dev builds of the tests. Say if you would
   rather keep `-Wfunction-effects` under `BDSM_WERROR` only (then revert the guard, keep the fix).
 
-### Dampers in the cluster (ADR-0002 step A3) — merged as 1c1b5e9
+### Dampers in the cluster (ADR-0002 step A3) — merged as 58d0e01
 
 Merge notes. The three review rounds' probes joined the suite as `test_dampers_review_r1`
-to `_r3` (0794a3c). Round 3's last two probes fail on the merged code and go to a follow-up
+to `_r3` (cd95198). Round 3's last two probes fail on the merged code and go to a follow-up
 with the cost work: a value that `update_string_impedances` stages overrides a damper hook
 pending for the same string, and `DamperDriver` does not re-stage a change that
 `prepare()` dropped. Decided by the user on 2026-12-06: physical dampers on every damped key, whatever they cost
 (accuracy and flexibility, no idealized assumption); the fallback comparison is dropped and the
 work goes into making the dashpot faster. DESIGN.md's damper, tier and T9 text now say so. The warping
-compensation stays on by default: the user confirmed it on 2026-12-06. CI: the lint job is clean again (70b1435) and the
-rtsan jobs' clang-20 crash, from `extern template` in fdn_tail.hpp, is removed (21fd6de).
+compensation stays on by default: the user confirmed it on 2026-12-06. CI: the lint job is clean again (6c42200) and the
+rtsan jobs' clang-20 crash, from `extern template` in fdn_tail.hpp, is removed (5e49bc6).
 
 **The cost decision comes back to you (Q3).** The dashpot breaks the budget: on a typical-playing
 scene of the real piano strings (18 600 modes, every string awake, pedal up, 8 keys held) it costs
@@ -14207,10 +14215,10 @@ switched; the options are listed under Open.
     (criterion 30 dB: **misses by 4.1 dB**); with a 0.1 s damper 30.3 and 33.8 dB (both pass). Q4's
     thresholds are re-measured at A7 with this damper; this preview says the placeholder table's C3
     damper may be too weak for the partial-2 criterion, or the criterion too strict for it.
-- **Benchmarks** (`bench/bench_dampers.cpp`, M2 Pro, Release, interleaved with c8cc3ba where the
+- **Benchmarks** (`bench/bench_dampers.cpp`, M2 Pro, Release, interleaved with 4bb2aec where the
   benchmark exists there; min / median of 15 repetitions, µs per sample unless stated):
   - The string kernel (`BM_DamperStrings`, 230 strings × 2 polarizations of 48 modes, one layout
-    run, 16 rows): no damper port (2 ports, the fused kernel; the scene of c8cc3ba's
+    run, 16 rows): no damper port (2 ports, the fused kernel; the scene of 4bb2aec's
     `BM_PianoScaleCluster<float>/230/48`, 15.23 / 15.64 there) 15.53 / 15.98; a damper port with the
     dashpot lifted (3 ports, two-pass) 29.32 / 30.06; engaged 32.89 / 34.19. The damper port alone
     costs +89% (two passes over the modes instead of one); the engaged dashpot's per-string terms
@@ -14251,7 +14259,7 @@ switched; the options are listed under Open.
     `Scene::commit` is one).
 - **Renders:** none; A7 renders the piano.
 
-### Host update service: commits that change G but not Z (A2 review fixes) — merged as c133816
+### Host update service: commits that change G but not Z (A2 review fixes) — merged as b0da368
 
 - **Defects** (from the A2 verification; one root cause):
   - A commit that changes a string's $G$ (and its interior $Y_0$) but not $Z_s$ left the junction
@@ -14262,7 +14270,7 @@ switched; the options are listed under Open.
     strike point (DESIGN.md Tier B: the interior weights and $\psi$) does exactly this, through
     the commit hook or through `update_string_impedances`. With a junction on the block, the
     moved string's contacts kept stale $W_c$ and $K_c$, which the solve reads every sample: T3
-    failed and the run left prepare()'s. A regression: at e9d7c69, `update_string_impedances`
+    failed and the run left prepare()'s. A regression: at 8d416f5, `update_string_impedances`
     rebuilt the effective admittance, the junction factor and every contact matrix.
   - Without a junction, the same commit left the rows of the block's other contacts marked up to
     date, so `contact_b` returned a stale stored entry between an open contact on the moved
@@ -14270,7 +14278,7 @@ switched; the options are listed under Open.
     once it can close), but the open contact's reported `ContactState` (`free_increment`,
     `active`, documented to reproduce the force through `solve_contact`) differed from an eager
     refresh's.
-- **Fix** (5a45260; `cluster.hpp`, `update_host_blocks`): a host block with a committed string is
+- **Fix** (77954a3; `cluster.hpp`, `update_host_blocks`): a host block with a committed string is
   marked changed for the solver blocks whether or not a $Z_H$ changed. Every port of the block is
   then affected, which restores the invariant `refresh_solver_blocks` and `contact_b` rely on (now
   stated in their comments): both ports of an entry Yc(p, q) that changed are affected. A junction
@@ -14287,13 +14295,13 @@ switched; the options are listed under Open.
     $x = 0.5$, 0 to 0.21, 4 to 0.37 (with contacts) and 11 to 0.3 (none; on the junction's row),
     each through the hook and through `update_string_impedances`, with and without the plate's
     spring-damper on board row 5. $Z_s$ stays the same bit for bit and no row changes; then
-    hammer $s/2$ strikes at 4 m/s, the moved string's contact closing first or last. At ba3b61e,
+    hammer $s/2$ strikes at 4 m/s, the moved string's contact closing first or last. At 9bbd8ee,
     with the junction: T3 $5.26\cdot10^{-8}$, $5.63\cdot10^{-11}$ and $2.41\cdot10^{-12}$, the run
     leaving prepare()'s at step 4, 10 and 10 (max $|\Delta F|$ $2.3\cdot10^{-4}$ N). Now all 16
     runs equal prepare()'s bit for bit over 4000 steps, T3 $\le 9.4\cdot10^{-16}$.
   - "the reported contact state after strike-point moves equals an eager refresh's": 13 random
     moves over 9000 steps with strikes in between, no junction, every field of `ContactState`
-    against `refresh_contact_blocks` after each update: 1559 differing reports at ba3b61e (the
+    against `refresh_contact_blocks` after each update: 1559 differing reports at 9bbd8ee (the
     first at step 46; the forces equal), 0 now; the Z-change control 0 at both.
   - The T3 test now expects the junction to refactor at every update (each commits a board
     string); 23 of its 48 updates change no row.
@@ -14301,7 +14309,7 @@ switched; the options are listed under Open.
     prepare() T3 $7.56\cdot10^{-16}$ both, no differing step; its five G-only variants
     $\le 1.0\cdot10^{-15}$; reported-state differences 0; its host-table and layout-run checks
     unchanged.
-- **Benchmarks** (`bench/bench_host_updates.cpp`, M2 Pro, Release; before = ba3b61e with the same
+- **Benchmarks** (`bench/bench_host_updates.cpp`, M2 Pro, Release; before = 9bbd8ee with the same
   benchmark file, interleaved, min / median of 10): the new `BM_StrikeMove<float>/contacts` moves
   one vertical string's strike point through the hook (the string's re-prepare timed), applied at
   once: with the contacts 0.72 / 0.75 → 2.82 / 2.84 µs (the 159 contacts on the board's block
@@ -14325,10 +14333,10 @@ switched; the options are listed under Open.
 - **Renders:** none. The per-sample arithmetic is unchanged; only commits that change $G$ but no
   $Z_H$, which no current client makes, behave differently.
 
-### Host update service (ADR-0002 step A2) — merged as c133816
+### Host update service (ADR-0002 step A2) — merged as b0da368
 
 Merge notes: the second review round's tests joined the suite as `test_host_updates_review`
-and `test_host_updates_rt` (41afa84). Open for step A3, from that round: a value staged for
+and `test_host_updates_rt` (63c57c0). Open for step A3, from that round: a value staged for
 a string after its hook, before the update, silently drops the hook (A3 settles the
 semantics, since its dampers use both); `set_string_impedance` alone is not
 energy-consistent (a +50% $Z_s$ breaks T3 at $6.45\cdot10^{-8}$), so dampers go through the
@@ -14401,7 +14409,7 @@ hook; and `BM_PedalLift` disables the 64-update refresh, while under the default
     junction on a host row, a hammer in contact: 0 allocations.
 - **Benchmarks** (`bench/bench_host_updates.cpp`, M2 Pro, Release; the piano-scale bridge:
   synthetic board, 16 or 32 rows, 230 strings, optionally 88 hammers with 230 contacts; before
-  = e9d7c69 with the same benchmark file, interleaved, min / median):
+  = 8d416f5 with the same benchmark file, interleaved, min / median):
   - One string through `update_string_impedances`: 156.7 / 162.6 µs → 3.47 / 3.67 µs with
     the contacts, 1.00 / 1.03 → 0.78 / 0.82 µs without (both include about 0.3 µs of
     PauseTiming). The sustain pedal lifting every damper (362 strings on 30 of the 32 rows;
@@ -14434,13 +14442,13 @@ hook; and `BM_PedalLift` disables the 64-update refresh, while under the default
 - **Renders:** none; no audible change (the per-sample arithmetic gives the same numbers, up
   to the sign of a zero sum, and the test above pins the contact refresh bit for bit).
 
-### Review fixes on `m3/wire` (round 4, second pass): the tilt rule at MIDI 63 and 35 — merged as 1b1c45e
+### Review fixes on `m3/wire` (round 4, second pass): the tilt rule at MIDI 63 and 35 — merged as 2c11197
 
 The verification of the round-4 fixes found the corrected tilt rule wrong on two keys of the
 stand-in. Each finding got a test that failed first, then the fix. No engine code changed:
 `board_frame.hpp`'s comment and `test_wire`'s pair analysis (so no benchmark).
 
-- **Corrected: the aftersound is the slower mode** (MIDI 63; 86f8952). The round-4 rule took
+- **Corrected: the aftersound is the slower mode** (MIDI 63; d74e208). The round-4 rule took
   the aftersound to be the horizontal-like eigenvector $(-\varepsilon, 1)$ on every key. At 63
   ($\varepsilon = 0.915 + 0.388i$, $|\varepsilon| = 0.99$) the vertical-like mode is the slower,
   7.9 s against 4.2 s, although $\mathrm{Re}(Y_{vv} - Y_{hh}) > 0$. So the aftersound there is
@@ -14451,7 +14459,7 @@ stand-in. Each finding got a test that failed first, then the fix. No engine cod
   the tilt of the sign of $-\mathrm{Re}(x\bar y)$. For the aftersound that is
   $\mathrm{Re}\,\varepsilon_h$'s sign where the horizontal-like mode $(-\varepsilon_h, 1)$ is the
   slower, and $-\mathrm{Re}\,\varepsilon_v$'s where the vertical-like one $(1, \varepsilon_v)$ is.
-- **Corrected: each mode at its own frequency** (MIDI 35; 3edf3bd). The pair analysis put $Y$ at
+- **Corrected: each mode at its own frequency** (MIDI 35; b0b0a59). The pair analysis put $Y$ at
   $f_1$ for both modes (first order). At 35 board mode 5 sits at 62.36 Hz (3.92 /s), 0.62 Hz
   above $f_1$ = 61.735 Hz, so $Y$ changes fast near $f_1$. There the first-order
   $\mathrm{Re}\,\varepsilon = +0.0058$ gives +0.62 dB, but the engine's aftersound is −0.59 dB
@@ -14539,7 +14547,7 @@ stand-in. Each finding got a test that failed first, then the fix. No engine cod
     aftersound for a tilt to favor; their beat sets the late sound.
 - **Renders:** unchanged (no engine change); the round-4 renders stand.
 
-### Review fixes on `m3/wire` (round 4): the tilt rule, the output path's tests, `fdn_calibration`, the mics' level — merged as 1b1c45e
+### Review fixes on `m3/wire` (round 4): the tilt rule, the output path's tests, `fdn_calibration`, the mics' level — merged as 2c11197
 
 Four findings of the third review round. Each got a test that failed first (for the second,
 the mutants that stand for its regressions), then the fix.
@@ -14589,7 +14597,7 @@ the mutants that stand for its regressions), then the fix.
   88 keys, though not its size where the pair is strongly mixed (MIDI 63: $0.020 + 1.280i$
   against $0.915 + 0.388i$). ADR-0002 4.3's lumped pair reads the same way in this frame: there
   $\mathrm{Re}\,\varepsilon$ has $\rho$'s sign.
-- **Tests for ten mutants that passed every test** (the review's list; rerun here on 6547a85:
+- **Tests for ten mutants that passed every test** (the review's list; rerun here on e24f319:
   all ten survived). A key drives only its own segment's two elements ($k$ and $16 + k$, never
   one line pair), so the combined audit's input check could not see two elements per line; the
   stand-in's $\eta = 0.02$ and $f_N = 1500$ Hz are also `BoardHighBand`'s defaults. Each now
@@ -14688,8 +14696,8 @@ the mutants that stand for its regressions), then the fix.
     `BridgeKeyD`, each channel the gain times its mic's radiation plus its FDN part, twice the
     gain twice the output to the bit, the proxy `output_gain` times the volume, ValueError for
     NaN and ±2e6.
-- **Benchmarks** (M2 Pro, release, medians of 6 interleaved rounds, 493930b → this fix; one
-  iteration = 48 frames): `BM_BridgeKey<float>/1` (the proxy, new in 493930b) 117.34 →
+- **Benchmarks** (M2 Pro, release, medians of 6 interleaved rounds, 67a1118 → this fix; one
+  iteration = 48 frames): `BM_BridgeKey<float>/1` (the proxy, new in 67a1118) 117.34 →
   94.47 µs (−19.5%: `radiate()` no longer runs); `/0` (the mics) 106.54 → 106.20 µs;
   `BM_PianoScaleTwoAxisWired<float>/230/48/1` (no code on its path changed) 17.40 → 17.61 µs,
   within the ±0.5 µs between rounds; `BM_BoardRadiate<float>/0` 471.8 → 464.2 ns (3 rounds).
@@ -14713,7 +14721,7 @@ the mutants that stand for its regressions), then the fix.
   `c7_u1_high_band_fdn_only` (the FDN's part of mic 0 at the output's gain) −35.6 dBFS. Their
   decays, the aftersound and the FDN's shares are the previous renders', to the printed digit.
 
-### Review fix on `m3/wire`: the default key at 22.05 and 24 kHz, `invalid_field` against the network — merged as 1b1c45e
+### Review fix on `m3/wire`: the default key at 22.05 and 24 kHz, `invalid_field` against the network — merged as 2c11197
 
 One confirmed defect in the wiring step below. `bridge_key_fdn_defaults()` asked for 32
 lines at spread 0.5, which has no set of 32 distinct primes summing to the stand-in's
@@ -14722,7 +14730,7 @@ never asked the network. At 22.05 and 24 kHz ($n f_s$ = 3566 and 3881 samples) t
 spec passed `invalid_field`, `required_bytes` sized it and `init` returned `invalid_argument`
 from `FdnTail::configure`, so bdsmcore raised RuntimeError instead of ValueError. The same held
 for any `fdn_params` the network refuses (spread 0.95 at 48 kHz among them). It regressed on
-this branch: at efb37e1 the key had no network. The tests below failed first, then the fix.
+this branch: at 8aa55f7 the key had no network. The tests below failed first, then the fix.
 
 - **Fixed:**
   - **The network says what it refuses** (`fdn_tail.hpp`, `fdn_tail.cpp`):
@@ -14752,7 +14760,7 @@ this branch: at efb37e1 the key had no network. The tests below failed first, th
   and double jobs 262/262, gcc 264/264 with `-Werror`, python-double 533 passed and 2
   skipped; the T60 check below came after those runs and passed alone under each build):
   - "the default key builds at 22.05 and 24 kHz; invalid_field names fdn where init refuses
-    it" (`[wire][fdn]`). As first written, with the API of fdc883e, 32 of its 191 assertions
+    it" (`[wire][fdn]`). As first written, with the API of c277926, 32 of its 191 assertions
     failed there: at 22.05 and 24 kHz `invalid_field` named nothing and `init` refused; at
     16 kHz and for six `fdn_params` the network refuses at 48 kHz (spread 0.95, 13 sections,
     fit tolerance 0, floor at Nyquist, fit band upside down, `fit_lo_hz` 1e-320) it named
@@ -14790,7 +14798,7 @@ this branch: at efb37e1 the key had no network. The tests below failed first, th
     0.5) and sound, and their networks hold energy. At 16 kHz the key raises ValueError
     (`fdn is out of range ... n fs = 2588 samples; fdn=False builds the key without it`), and
     `fdn=False` builds and sounds.
-- **Benchmarks** (M2 Pro, release, medians of 3 interleaved rounds, fdc883e → this fix): the
+- **Benchmarks** (M2 Pro, release, medians of 3 interleaved rounds, c277926 → this fix): the
   audio path is untouched. `BM_FdnConfigure/48000` 13.81 → 13.69 ms;
   `BM_FdnTail<float>/48000/0/16` 3424 → 3431 ns and `/32` 9721 → 9714 ns per 128 frames;
   `BM_PianoScaleTwoAxisWired<float>/230/48/1` 17.43 → 17.41 µs; `BM_BoardRadiate<float>/0`
@@ -14818,7 +14826,7 @@ this branch: at efb37e1 the key had no network. The tests below failed first, th
   6 Hz apart, about 40 Hz wide at 2 kHz) wherever each set of line lengths puts them, so that
   share moves by a few dB from one network to another.
 
-### Review fixes on `m3/wire`: `fdn_gain` and the GIL, the mics on a board without mics, the output path's tests — merged as 1b1c45e
+### Review fixes on `m3/wire`: `fdn_gain` and the GIL, the mics on a board without mics, the output path's tests — merged as 2c11197
 
 Three confirmed defects in the wiring step below. Each got a test that failed first (for the
 third, on the mutants that stand for its regressions), then the fix.
@@ -14900,7 +14908,7 @@ third, on the mutants that stand for its regressions), then the fix.
     `fdn_tail.hpp` (the scale's rounding, the matrix loss's booking) were not rerun.
 - **Renders:** none; the sound did not change.
 
-### Stand-in and FDN wired into the two-axis bridge (ADR-0002 steps I5 + I6 into A1) — merged as 1b1c45e
+### Stand-in and FDN wired into the two-axis bridge (ADR-0002 steps I5 + I6 into A1) — merged as 2c11197
 
 A key now runs on the board stand-in, its high band rings through one 32-line FDN, and it is
 heard at two virtual mics.
@@ -14916,7 +14924,7 @@ heard at two virtual mics.
     the same as flipping $h_f$. The stand-in's generator, the synthetic board (now $+\ell$,
     its $w$ along $+\hat z$) and the bridge take their signs from the header. On the synthetic
     board the physics is unchanged (C4: 3.48 s / 10.27 s / −33.2 dB, M2 windows 3.48 / 6.69 s,
-    the same digits as at efb37e1; the dark-mode test's start state is written in coordinates,
+    the same digits as at 8aa55f7; the dark-mode test's start state is written in coordinates,
     so its two-axis level moved from −7.9 to −12.8 dB, still far above −80 dB).
   - **The stand-in as the bridge's board** (`standin_board.hpp`, `StandinBoard`): views of its
     port and mic weights, copies of the modes, volume integrals and $\kappa_{hb}$.
@@ -15001,7 +15009,7 @@ heard at two virtual mics.
   - Block-size invariance (blocks 1-512, both mics, bit-identical); T5 for the wired key
     (strikes, process, audit, telemetry, drive capture).
 - **Benchmarks** (M2 Pro, release, medians of 3 interleaved rounds; the machine was shared,
-  ±0.5 µs between rounds), efb37e1 → `m3/wire`: `BM_PianoScaleTwoAxis<float>/230/48/1500`
+  ±0.5 µs between rounds), 8aa55f7 → `m3/wire`: `BM_PianoScaleTwoAxis<float>/230/48/1500`
   16.37 → 16.60 µs and `…HighBand` 16.43 → 16.74 µs (same code path); the wired system,
   `BM_PianoScaleTwoAxisWired<float>/230/48/1` (stand-in, 32 elements, the 32-line FDN, both
   mics) 17.84 µs, 85.6% of a 48 kHz core (`/0`, without the FDN and mics: 17.40 µs);
@@ -15027,7 +15035,7 @@ heard at two virtual mics.
     tables) and 5.7's "16 lines per axis"; amending it is yours. 9.2 item 2's M2 regression
     stays untested (A1's open item), and 9.2 item 5 is T9 itself (A7).
   - A1's PROGRESS quotes M2's windowed late T60 for C4 on the draft geometry as 5.67 s; the
-    Python test prints 6.69 s at efb37e1 and on this branch.
+    Python test prints 6.69 s at 8aa55f7 and on this branch.
 - **Renders** (`artifacts/m3-wire/`, stereo WAV = mic 0 / mic 1 at −3 dBFS peak, spectrogram
   PNG of mic 0, `numbers.txt`): `c4_u1_mics` (early 2.68 s, late 11.99 s; aftersound 11.15 s at
   −25.9 dB), `c4_u3_mics` (−48.6 dB at 3 s); `c6_u1`, `c6_u3` and `c7_u1` with `_high_band` and
@@ -15035,7 +15043,7 @@ heard at two virtual mics.
   C7 partial 1 0.494 / 4.78 s, partial 2 0.363 / 3.59 s; the FDN carries 8% (C6) and 34% (C7)
   of mic 0's energy); `c7_u1_high_band_fdn_only` (the FDN's part alone).
 
-### Two-axis bridge and high-band element (ADR-0002 step A1) — merged as e06a798
+### Two-axis bridge and high-band element (ADR-0002 step A1) — merged as 69bd0ba
 
 - **Built:**
   - Host block in the Cluster (4.5): rows [strings | $Z = 0$]; Cholesky of
@@ -15102,7 +15110,7 @@ heard at two virtual mics.
   without the elements (bridge vertical velocity; C7 at 1 s: −58.2 dB with, −43.2 dB
   without); `c7_u1_fdn_drive` (the 32 drive channels summed).
 
-### Board stand-in (ADR-0002 step I5) — merged as 684b938
+### Board stand-in (ADR-0002 step I5) — merged as c2c3d7a
 
 The analytic orthotropic board (gaps B16-B18, B22; ADR-0002 4.2, 5.1, 5.3), generated in C++
 at plan time with a Python reference. Every value is a placeholder until M10.
@@ -15159,7 +15167,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   $f_c = f_N$ [0.83-0.90], 0.55-0.76 without [0.52-0.73], 0.76-0.81 at $\pi f_N/2$
   [0.72-0.78], 1.09-1.30 at $f_N/2$ [1.03-1.21]. 5.5: C4 2.1% / 18.4% [1.7 / 14.5], C6
   54.4% / 35.8% [38 / 47], median 3.9% / 20.0% [4.3 / 20.8], max 59.7% / 76.7% [56 / 77].
-- **Fixed after review** (`a3f4a06`, `13c196f`, `e2d1a48`). (1) The rocking weights had the
+- **Fixed after review** (`a8ba1bb`, `76fe709`, `9289511`). (1) The rocking weights had the
   wrong sign for the header's frame: $\hat z = \hat x\times\hat y$ points down, away from the
   strings, so the cap sits at $\zeta = -\ell$ and moves by $+\ell\nabla w$; the generator
   and the reference used ADR 4.2's $-\ell$, whose $w$ points toward the cap. Now
@@ -15170,12 +15178,12 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   (`first_treble_note` 23 or 107 did: segments with `first_note` −1 and no strings, and an
   `IndexError` in the Python tables). (3) `bdsmcore.BoardStandinSpec.mics` returned copies of
   all 4 slots, so a read-modify-write turned 2 mics into 4 and `spec.mics[0].z_m = -2.5` was
-  lost; it now returns views of the `mic_count` mics in use. (4) Commit `0cbec18`'s message
+  lost; it now returns views of the `mic_count` mics in use. (4) Commit `ba32ad2`'s message
   quotes "pytest 309 passed + 2 skipped" and the `BM_BoardStandinGenerate` and
   `BM_BoardBank` timings, but its tree has neither `tests/python/test_board_standin.py`
-  (added in `c344c6b`) nor `bench/bench_board.cpp` (`8190589`). At `0cbec18` pytest gives
+  (added in `8360ebc`) nor `bench/bench_board.cpp` (`1f09aef`). At `ba32ad2` pytest gives
   301 passed + 2 skipped (rerun on its exported tree), and the benchmark numbers belong to
-  `8190589`. The message stays as it is: rewording it would change the SHAs from `0cbec18`
+  `1f09aef`. The message stays as it is: rewording it would change the SHAs from `ba32ad2`
   on.
 - **Open.** The ADR's text still carries the draft's numbers (tables above, 182 modes, 377
   kg/s, 0.417/1.424): amending it is yours. ADR 4.3's and 4.4's results that depend on the
@@ -15191,7 +15199,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   points first differ by 3 dB at a median 403 Hz (third-octave means). No renders yet (the
   board is not in a key).
 
-### Safety limiter (ADR-0002 step I8) — merged as adb5b74
+### Safety limiter (ADR-0002 step I8) — merged as d8ad586
 
 - **Built:** `bdsm::output::SafetyLimiter` (`core/include/bdsm/output/safety_limiter.hpp`;
   DESIGN.md L282-L283, ADR-0002 question 9 (a), spec map B22). `Engine::process()` runs it on
@@ -15247,7 +15255,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   with every sample over. BM_EngineStub 0.732 / 5.68 / 42.70 µs before the limiter and
   0.749 / 5.80 / 42.64 µs with it (0 / 10 / 88 keys; the 0-key figure moves by about 0.1 µs
   with code placement alone). The first wiring cost about 0.1 µs more: a running peak kept
-  the scan scalar, and its benchmark had let the compiler drop that peak. Fixed in 4a1116e.
+  the scan scalar, and its benchmark had let the compiler drop that peak. Fixed in d257f3d.
 - **Open:**
   - bdsmrender reaches the facade at step A7; until then its string-key renders stay
     unlimited float32, which analysis wants.
@@ -15261,7 +15269,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
 - **Renders:** none. The stub's sines are not a piano; the ff chords of step A7 are the
   listening check.
 
-### Case bank and action impactors (ADR-0002 step I7) — merged as bba6862
+### Case bank and action impactors (ADR-0002 step I7) — merged as 9c46755
 
 - **Built** (B20; DESIGN.md L227-L230 and L447; no rim coupling, question 7):
   - `core/include/bdsm/assemblies/case_bank.hpp`, `core/src/assemblies/case_bank.cpp`: a placeholder case
@@ -15392,7 +15400,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   - DESIGN.md L597's M10 table list has no case table (spec map B20); adding one is a
     DESIGN.md change for you to decide.
 
-### Case noise fix: an empty block's events (ADR-0002 step I7) — merged as bba6862
+### Case noise fix: an empty block's events (ADR-0002 step I7) — merged as 9c46755
 
 - **Defect** (found in review): `CaseNoise::process(mics, n)` returned at once for n <= 0,
   before the end-of-block carry-over that moves the events past a block to offset 0. A queued
@@ -15425,7 +15433,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   `BM_CaseChord<float>` 250.3 → 248.6 µs; `BM_CaseIdle` 10.30 → 10.51 ns. Within noise.
 - **Open:** none. **Renders:** none new.
 
-### High-band FDN tail (ADR-0002 step I6) — merged as ea4be35
+### High-band FDN tail (ADR-0002 step I6) — merged as 0136905
 
 The board's diffuse field above its modal bank as a standalone resonator (ADR-0002 5.5, 5.7,
 8.3 B21; tests 9.3 item 4). The bridge's high-band elements feed it at step A1.
@@ -15446,21 +15454,21 @@ The board's diffuse field above its modal bank as a standalone resonator (ADR-00
   `drive_energy`, which the bridge will book, bit for bit. Design off the audio thread,
   nothing allocated after `init`.
 - **Review fixes** (three rounds). `line_lengths` refuses a set more than 2 samples off the
-  total (2b438b7); `line_gain` stays finite at Nyquist (e72f659); the floor bounds every
-  line at every frequency, each stored section passing at most 1 at DC (c15de48);
+  total (f8147d5); `line_gain` stays finite at Nyquist (4de60f8); the floor bounds every
+  line at every frequency, each stored section passing at most 1 at DC (f971d3d);
   `fit_loss`'s bounds never cross (a floor target below $e^{-50}$ gave `std::clamp` inverted
   bounds, which hardened libc++ aborts on), and a count search whose errors are all
-  infinite still keeps a design (eta 1 with a 23 kHz floor gave NaN coefficients) (e5277fc);
-  the count rule is `fdn::choose_sections`, tested on its own (e11e8c0); the stored
-  sections' round-down is tested where $1 - p - b_0$ rounds (`fdn::store_shelf`, bf58302); a
-  test helper no longer reads indeterminate ints (ac5563b). Third round: `fit_loss` keeps
+  infinite still keeps a design (eta 1 with a 23 kHz floor gave NaN coefficients) (ece1f3a);
+  the count rule is `fdn::choose_sections`, tested on its own (553499e); the stored
+  sections' round-down is tested where $1 - p - b_0$ rounds (`fdn::store_shelf`, 00f87db); a
+  test helper no longer reads indeterminate ints (45292a7). Third round: `fit_loss` keeps
   its bounds where no start has a finite cost (`w_floor` $= +\infty$ gave gain 1 against a
   cap of 0, and a loss factor below about $10^{-161}$ identity sections whose infinite
-  storage weight made the energy and the audit NaN) (6bc5957); `configure` refuses a network
+  storage weight made the energy and the audit NaN) (c35abec); `configure` refuses a network
   whose loss fit `fit_loss` refuses (the least subnormal eta, a subnormal `fit_lo_hz`: NaN
-  coefficients) (6a180fe, 2f3e865). The review's surviving mutants F5, F7, F8 and F11 now
+  coefficients) (fe8f8b3, 43826cc). The review's surviving mutants F5, F7, F8 and F11 now
   fail tests, and so do the third round's M1 to M6 and N1 (equal costs replace). M2 is not
-  equivalent, as 2f3e865's message says: the model also makes a cost NaN (the corner weight
+  equivalent, as 43826cc's message says: the model also makes a cost NaN (the corner weight
   overflows for a pole below $e^{-354.9}$ where $\tan^2(w_{lo}/2)$ has underflowed: $0\cdot\infty$),
   which only direct `fit_loss` calls reach; a fourth-round test pins both.
 - **Tests.** `test_fdn_tail` (25 cases, plus the hidden `[fdn-measure]`): line lengths
@@ -15516,7 +15524,7 @@ The board's diffuse field above its modal bank as a standalone resonator (ADR-00
     clamp; not added (a CI change, for review).
   - Renders: none yet; the tail sounds from step A1, when the bridge drives it.
 
-### Contiguous-mode layout (question 10) — done, merged as d423ea6
+### Contiguous-mode layout (question 10) — done, merged as 5dcf33b
 
 `StringLayout<T>` (`core/include/bdsm/resonators/string_layout.hpp`) stores many
 Craig-Bampton strings' modes in one struct-of-arrays store, each string a segment padded
@@ -15534,11 +15542,11 @@ equally wherever they are inlined, on every compiler.
 - **Equivalence:** bit-identical to the per-bank path, except two cases found by the
   adversarial review, stated in the code and pinned by tests: in double, a host with 8 or
   more ports and nonzero host-port efforts rounds the elimination differently from
-  9f54c5c (1 ulp; float output unchanged), and under flush-to-zero the paths agree up to
+  8093e52 (1 ulp; float output unchanged), and under flush-to-zero the paths agree up to
   the sign of zero.
 - **Defect found and fixed:** a non-finite effort left a layout string's padding NaN, and
   the string never recovered after a reset; such steps now run on the segment's own modes
-  (dca2997, test 5800b24).
+  (6a3cbd2, test 23de83c).
 - **Tests:** ctest 143/143 after merging with the control layer; the asan, rtsan, double,
   gcc, universal, python and python-double jobs passed on the branch; 9 of 9 mutants killed.
 - **Not done:** the M2 key stays on per-bank strings (2-6 strings of 44 modes have no
@@ -15547,7 +15555,7 @@ equally wherever they are inlined, on every compiler.
   what they need from it).
 
 Benchmarks (release, M2 Pro; independent A/B, 22 interleaved rounds per binary against
-9f54c5c, load 3.8-7.3 from other jobs; min / median; % of one core at 48 kHz):
+8093e52, load 3.8-7.3 from other jobs; min / median; % of one core at 48 kHz):
 
 | Benchmark | Before | After |
 | --- | --- | --- |
@@ -15564,7 +15572,7 @@ or bridge-board junction solve. Strings and the two-axis bridge together come to
 of a core (estimate, ADR-0002 section 2), so the 70% budget needs the decisions of
 ADR-0002 Q2.
 
-### Control layer — done, merged as 8dba018
+### Control layer — done, merged as 156928b
 
 `core/include/bdsm/control/`: a MIDI 1.0 decoder (note on and off with 14-bit release
 velocity, the CC88 high-resolution velocity prefix, CC120/121/123, omni with a channel
@@ -15574,11 +15582,11 @@ and `ControlLayer`, which applies events at their sample and runs control ticks 
 absolute sample count, so its output does not depend on block sizes. The spec map's
 proposals are the defaults, as data, pending ADR-0002. The touch curve equals the M2
 velocity map bit for bit when no CC88 arrives. Verified adversarially: one defect (a
-pre-roll of 1-31 samples could strike before the damper lifted) fixed in 479e06d; the
+pre-roll of 1-31 samples could strike before the damper lifted) fixed in fee8268; the
 re-review was clean (11 of 11 mutants killed; asan, rtsan, gcc). Cost: BM_ControlBlock
 1.07-4.04 us per 128-sample block (0.04-0.15% of a core). No renders change.
 
-### Engine facade and BDSM Piano plugin — done, merged as cab701f
+### Engine facade and BDSM Piano plugin — done, merged as 3573033
 
 - **Engine facade** (`core/include/bdsm/engine/`, no JUCE): prepare, raw MIDI 1.0 and
   parameter changes queued with their sample offsets, process with an optional stereo
@@ -15602,7 +15610,7 @@ re-review was clean (11 of 11 mutants killed; asan, rtsan, gcc). Cost: BM_Contro
 - **Cost:** BM_EngineStub 0.70 / 5.56 / 43.5 us per 128-sample block with 0 / 10 / 88 keys
   (the stub only).
 
-### Floating-point rules: explicit fused multiply-adds — done, merged as 9447829
+### Floating-point rules: explicit fused multiply-adds — done, merged as 1a7c92d
 
 The layout's five bit-identity tests (non-finite, asleep segment, random scenes, mixed scene,
 flush-to-zero) failed on GitHub's macos-15 runner (AppleClang 17, macos-universal, arm64) from
@@ -15621,15 +15629,15 @@ Turning contraction off alone cost 21-27% (BM_PianoScaleCluster<float>/230/48 15
   1, and 22 in coefficient design, string modes, tables, control curves and the stub piano.
   `bdsm_fp_rules` gives `-ffp-contract=off` to every GCC-compatible compiler (clang-cl through
   `/clang:`); MSVC's `/fp:precise` has not contracted since Visual Studio 2022.
-- **Output against 98f9b10** (Apple clang 21, release): the audio of string_key_a0, _c4, _c7,
+- **Output against 96a9fb0** (Apple clang 21, release): the audio of string_key_a0, _c4, _c7,
   _c4 `--hq` and _c4 with a MIDI file is bit-identical, and so is their telemetry except c4's
   bridge force (max |d| 9.3e-10, 6.3e-11 of its peak: a six-term sum the old optimizer had
   compiled partly unfused). The piano-scale cluster state after 24000 steps is bit-identical
   in float (layout, per-bank, two-axis proxy); in double it differs in the last bits (30032 of
-  30188 values, at most 1.4e-17, 9.6e-15 of the peak), where 98f9b10's vectorizer had split
+  30188 values, at most 1.4e-17, 9.6e-15 of the peak), where 96a9fb0's vectorizer had split
   reductions of the double instantiation (ModalBank's Y0 and port-displacement sums among
   them). GCC 16 (-O2) and Homebrew clang 23 (-O3) now give the Apple clang 21 state exactly,
-  float and double; at 98f9b10 GCC 16 differed in every hash.
+  float and double; at 96a9fb0 GCC 16 differed in every hash.
   No renders to listen to: the audio does not change.
 - **Tests:** a new test checks the rules (`kFastFma` follows `FP_FAST_FMA*`, a test
   translation unit does not contract, fmadd fuses exactly where FMA is fast; float and
@@ -15637,7 +15645,7 @@ Turning contraction off alone cost 21-27% (BM_PianoScaleCluster<float>/230/48 15
   pytest 301 passed, 2 skipped; `scripts/ci_local.sh` gcc 164/164, asan 162/162, rtsan
   162/162, double 162/162, universal 164/164 and all 11 test binaries under Rosetta; Homebrew
   clang 23 release with -Werror 162/162 (without fuzz-full).
-- **Confirmed:** GitHub's macos-15 run (AppleClang 17) passes since ae2c25d. ADR-0001's note
+- **Confirmed:** GitHub's macos-15 run (AppleClang 17) passes since e8c6348. ADR-0001's note
   on the freeze LCP (section 5.4) now reads "without FMA (x86-64 without `-mfma`, or MSVC)",
   as approved on 2026-12-05. On Linux, clang does not predefine
   `__FP_FAST_FMA*` for x86-64, so glibc leaves `FP_FAST_FMA` undefined and a clang build with
@@ -15645,7 +15653,7 @@ Turning contraction off alone cost 21-27% (BM_PianoScaleCluster<float>/230/48 15
 
 Benchmarks (release, M2 Pro, 8 interleaved rounds at 0.5 s, load 2.0-2.6; median):
 
-| Benchmark | 98f9b10 | m3/fma |
+| Benchmark | 96a9fb0 | m3/fma |
 | --- | --- | --- |
 | BM_PianoScaleCluster<float>/230/48 | 15.62 us | 15.72 us (+0.6%) |
 | BM_PianoScaleClusterPerBank<float>/230/48 | 36.05 us | 36.10 us (+0.1%) |
@@ -15669,7 +15677,7 @@ loop alignment in both builds it is 1089 -> 1084 ns, so code placement.
 **Next, after your review of ADR-0002:** the steps of its section 8.4: the two-axis
 segment system, the host-block rebuild service, dampers, sleep, then the piano builder.
 
-### Python side of the piano (ADR-0002 step I4) — merged as 85db871
+### Python side of the piano (ADR-0002 step I4) — merged as ea25b5d
 
 Python only (`tools/bdsmtools`, `scenes/`, `tests/python`); nothing needs the engine's piano,
 which steps A5 and A7 build and bind.
@@ -15713,7 +15721,7 @@ which steps A5 and A7 build and bind.
 - **T9 helpers** (`tools/bdsmtools/analysis/t9.py`): key energy summed over strings at the
   sample 200 ms after C4's contact onset; held half within 40 dB; damped half as amended by
   question 4 (C3 at least 20 dB, its partial 2 at least 30 dB, below the held run's).
-- **Checks.** String_key and silence renders at 75ee2b0 and now are bit-identical in audio,
+- **Checks.** String_key and silence renders at 5903e50 and now are bit-identical in audio,
   telemetry, length and stderr: a0, c4, c7, c4 and c4_midi with a MIDI file holding CCs,
   CC88, velocity-0 note-ons and a trailing CC, c4_midi `--hq`, silence. 13 of 13 mutants
   killed (the reader's 64 and prefix drop, the old sort, the string_key filter, prefix
@@ -15729,7 +15737,7 @@ which steps A5 and A7 build and bind.
   tests: two bad scenes for both validators, the pattern against 1,529 texts, and 8 texts
   `int()` reads as 60, refused by both validators, `piano_config` and an unchecked `resolve`.
   Reverting the pattern fails 4 of them, reverting `resolve` 8.
-- **Tests:** pytest 517 passed, 2 skipped (312 at 75ee2b0; new: test_piano_scene 143,
+- **Tests:** pytest 517 passed, 2 skipped (312 at 5903e50; new: test_piano_scene 143,
   test_scene_events 36, test_t9 18, test_t19 7, and test_scene's reference-scene check of
   `scenes/piano.json`); ctest 185/185 (no C++ change).
 - **Benchmarks:** none: no DSP or core change.
@@ -15845,10 +15853,10 @@ Not changed:
 | Bank and topology | Hold ticks are capped before the int conversion, and set_sleep refuses holds above one hour. A failed init leaves banks and strings uninitialized. Tests pin the host rule, a failed re-prepare, set_state waking, per-port thresholds and m_n > 0. | UBSan clean at fs = 2e12. 66 of 66 mutants caught. |
 | Piano key | Spec bounds: fs <= 1e7 Hz, hammer speeds <= 100 m/s, board mass >= 1e-6 kg, admittance factor <= 10, \|output_gain\| <= 1e6; strike() refuses throws above 100 m/s. Docs say the isolated string is tuned and the rendered key is not; a regression test pins the rendered pitch on the board. | Spec fuzz, non-finite renders per 3000 specs: 27 -> 0. Rendered A0 -6.65 cents at the pickup. |
 | Python | Integers past the double range, and coupling fields other than the five real ones, are scene errors. Usage errors exit 2. A non-finite render exits 1 and writes nothing. Thread tests run under a watchdog. strike returns the core's bool. | pytest 134 -> 207, in float and in a BDSM_DOUBLE build. |
-| CI and build | A python-double job; timeouts. compare.py reads aggregate-only files and never passes by comparing nothing (with its own test). MSVC: /wd4577 and no /EHsc override on the core. The C4459 fix in string_modes.hpp. The T5 telemetry check covers every sample of every block. | GitHub Actions on 3f9d5ee: 14 of 14 jobs green, windows-msvc included. |
+| CI and build | A python-double job; timeouts. compare.py reads aggregate-only files and never passes by comparing nothing (with its own test). MSVC: /wd4577 and no /EHsc override on the core. The C4459 fix in string_modes.hpp. The T5 telemetry check covers every sample of every block. | GitHub Actions on 044a802: 14 of 14 jobs green, windows-msvc included. |
 
 **Round 3: verification of the round-2 fixes.**
-- Three verifiers and a critic re-ran the failure scenarios on the merged tree (ee3eba7)
+- Three verifiers and a critic re-ran the failure scenarios on the merged tree (6ef891d)
   and attacked the fixes: one for the contact freeze, one for the other round-2 fixes, and
   a fresh-eyes integration hunter.
 - Verdicts: 45 of 54 resolved, 7 partially, 2 regressions. Both regressions are the same
@@ -15896,7 +15904,7 @@ Not changed, documented in ADR 5.4:
   double nor fuzz-full reaches it.
 
 **Round 4: verification of the round-3 fixes.**
-- Four verifiers worked on the merged tree (a180f21): the contact solver, the piano path,
+- Four verifiers worked on the merged tree (9e4e9c7): the contact solver, the piano path,
   the tools, and a PR-readiness reviewer. A skeptic re-ran each major finding, and a
   completeness critic closed the pass.
 - Verdicts: 35 of 39 resolved, 3 partially, 1 not. The one not resolved is the claim that
@@ -15904,18 +15912,18 @@ Not changed, documented in ADR 5.4:
 - The piano path held:
   - 815 808 T3 runs on the key: 88 keys, velocities 10/64/127, unison 1-3, 22.05-96 kHz,
     float and double, dense restrikes and 100 m/s throws.
-  - 0 Newton failures, worst balance 8.9e-15. ee3eba7 fails thousands of the same runs.
+  - 0 Newton failures, worst balance 8.9e-15. 6ef891d fails thousands of the same runs.
   - The ladders re-render byte-identical to `artifacts/m2`.
 - New defects: 3 major, 14 minor and 14 nits as filed. After the skeptics: 1 major, 16
   minor, 14 nits.
   - Major: round 3's fallback-passivity test passed only with Apple clang on arm64; gcc 16,
     clang 23 and x86_64 failed it. Round 3's LCP-cycling test had the same problem (rated
-    minor). My local CI had caught both, and e0d0d72 fixed them before the findings
+    minor). My local CI had caught both, and 82f7c3d fixed them before the findings
     arrived. The skeptic showed that the energy in scene 497 on x86_64 is real, not a
     measurement artifact. ADR 5.4 and open question 4 give the numbers.
   - The third filed major, the fallback's tolerance in gross-dominated scenes, was
     downgraded to minor: 9 of 5000 extreme passivity-fuzz scenes exceed T4's double bound,
-    against 10 at ee3eba7, and no shipped path reaches it. After round 4: 7.
+    against 10 at 6ef891d, and no shipped path reaches it. After round 4: 7.
   - Minor: the key enters the fallback in rare runs at 11.025 kHz and at felt lambda >= 2.3
     s/m (8 of 80 000 and 23 of 40 000); untested retry and fallback branches; Cluster
     capacities that overflow 32-bit sizes; bdsmrender's cleanup could delete files it did not
@@ -15929,12 +15937,12 @@ Not changed, documented in ADR 5.4:
 
 | Area | Change | Evidence |
 | --- | --- | --- |
-| Joint contact Newton (the key) | The clamp-boundary step applies only where the law's extension has a positive root. A trial whose merit rises above 1e3x (1e4x after the full step) quarters the step instead of halving it. Both constants were chosen over 12 variants. | T3 spec fuzz on the key, 1.64 M runs (13 classes: default and random hammers, felt lambda up to 10 s/m, 6-100 m/s, bursts and restrikes, 11.025-96 kHz, unison 1-3): failing runs ee3eba7 94 840, e0d0d72 140 (48 of which passed at ee3eba7), now 3, all of which also fail at ee3eba7. Key output at MIDI velocities is bit-identical. |
+| Joint contact Newton (the key) | The clamp-boundary step applies only where the law's extension has a positive root. A trial whose merit rises above 1e3x (1e4x after the full step) quarters the step instead of halving it. Both constants were chosen over 12 variants. | T3 spec fuzz on the key, 1.64 M runs (13 classes: default and random hammers, felt lambda up to 10 s/m, 6-100 m/s, bursts and restrikes, 11.025-96 kHz, unison 1-3): failing runs 6ef891d 94 840, 82f7c3d 140 (48 of which passed at 6ef891d), now 3, all of which also fail at 6ef891d. Key output at MIDI velocities is bit-identical. |
 | Tests of the fallback and its bounds | The check is tested on gross-dominated fuzz steps. Law evaluations per sample are tested against 139C + 16R + 448 with a new counter, Cluster::contact_law_evaluations(). A forced 1x1 cycle tests the LCP's repeated-basis stop on every build. New T3 cases cover the note-98 burst at 11.025 kHz, felt lambda 6.5-7.4, and the 13-iteration restrike that needs the retry's continuation. | The verifiers' mutant lists: 54 of 59 caught (was 37 of 44 and 15 of 17). Survivors: budget_2n, unverified_last, m1_scalar_conv, resume_noconfirm, noproject (open question 4). The new tests pass on Apple clang, gcc 16, clang 23 (ASan) and x86_64; the law-evaluation counts are identical on all four. |
 | Cluster capacities | Capacities whose storage a 32-bit size_t cannot count, and more than 32 767 banks or strings, are refused. | A 65 537-port cluster on a 32-bit target used to pass init and write 5.8 MB past its block in prepare(). |
 | ADR-0001 | 5.4 and section 9 restated: per-contact numbers on four toolchains, scene 497's real energy on x86_64, the float-bank and converged-step floors, the lone-contact gap, the tolerance trade-off and the large-C timings, each scoped to what was measured. Q15: only clang-format is a pinned wheel. | Every number in the ADR names its tree and toolchain. |
 | Tests that pass on one code generation only | The review-fuzz-scene passivity test adds each contact's rounding floor, 16 eps A (\|free_increment\| + \|half_T_b F\|)(\|F\| + \|F_el\| + \|Phi\|), where A is the row's amplification. The unregularized LCP-cycling check accepts -2 or a solution within 8 pivots. | Passes on Apple clang, gcc 16, clang 23 (ASan, RTSan) and x86_64; before, 4 of 11 local CI jobs failed. All 19 earlier contact mutants still fail test_contact. |
-| bdsmrender outputs | Every output goes to a temporary file beside its destination, and all of them are moved into place only once all are written. A failure leaves no partial file and never removes a file this run did not create: a symlinked `--out` is followed and kept, and `/dev/null` is written in place. Two outputs that are one file, and `.pgf` spectrograms (they need TeX), are usage errors before the render. Spectrogram titles are plain text. | The verifier's output attacks: 0 tracebacks and no file lost, where a180f21 removed a symlink and a user file, left a 20 kB partial WAV and raised on `/dev/null`. 36 mutants caught. |
+| bdsmrender outputs | Every output goes to a temporary file beside its destination, and all of them are moved into place only once all are written. A failure leaves no partial file and never removes a file this run did not create: a symlinked `--out` is followed and kept, and `/dev/null` is written in place. Two outputs that are one file, and `.pgf` spectrograms (they need TeX), are usage errors before the render. Spectrogram titles are plain text. | The verifier's output attacks: 0 tracebacks and no file lost, where 9e4e9c7 removed a symlink and a user file, left a 20 kB partial WAV and raised on `/dev/null`. 36 mutants caught. |
 | MIDI and scenes | A meta, sysex or track length past its track or the file is a MidiError. write_midi refuses non-finite times. The deep-nesting tests use 1e6 levels; Python 3.14 parses 5e4. | pytest passes under Python 3.12 and 3.14 (3.14 failed 2 tests before). |
 | `--midi` and one key | bdsmrender reports the notes a scene does not play on stderr; an M2 scene plays only `assembly.note`. `scenes/string_key_c4_midi.json` has no scripted strike, for MIDI renders. | A file with notes 62, 64, 67 used to render the scene's own strike silently. |
 | Feature files | A loudness below the R128 gate is `null` in `features.json` (was `-Infinity`, not valid JSON). | `artifacts/m2` regenerated: 25 of 25 WAVs byte-identical; only C7 v10's loudness changed. |
@@ -15992,7 +16000,7 @@ Not changed, documented in ADR 5.4:
 
 | Test | Result | Pass condition |
 | --- | --- | --- |
-| T3 energy balance with contacts | M2 key: A0, C4, C7 x 1 and 3 unison strings x velocity 10, 64, 127: every per-sample error < 1e-9 (typically 2e-15), 0 Newton failures. Treble with damped felt (keys 88-108, velocity 64/100/127, lambda 0.1/0.5/1.0, unison 1 and 3): 0 failures, balance <= 1.2e-15. Restrikes and throws: bursts of 3 and 5 strikes inside 1 ms, 20 strikes 15 and 22 samples apart, single 50 and 100 m/s throws, throws at the speed cap on lambda-1 felt, the 13-iteration restrike, the note-98 burst at 11.025 kHz and felt lambda 6.5-7.4: 0 failures. These cases pass on Apple clang, gcc 16, clang 23 and x86_64. Outside ctest, a 1.64 M-run spec fuzz on the key leaves 3 failing runs (unison 3 with felt lambda 6.0 and 9.0 s/m at 22.05 kHz, and 0.81 s/m at 11.025 kHz), all of which also fail at ee3eba7 (94 840 failures there). pytest: one string on A0/C4/C7 x 3 velocities plus C4 unison 3; energy never rises after the contact | < 1e-9, zero non-convergences |
+| T3 energy balance with contacts | M2 key: A0, C4, C7 x 1 and 3 unison strings x velocity 10, 64, 127: every per-sample error < 1e-9 (typically 2e-15), 0 Newton failures. Treble with damped felt (keys 88-108, velocity 64/100/127, lambda 0.1/0.5/1.0, unison 1 and 3): 0 failures, balance <= 1.2e-15. Restrikes and throws: bursts of 3 and 5 strikes inside 1 ms, 20 strikes 15 and 22 samples apart, single 50 and 100 m/s throws, throws at the speed cap on lambda-1 felt, the 13-iteration restrike, the note-98 burst at 11.025 kHz and felt lambda 6.5-7.4: 0 failures. These cases pass on Apple clang, gcc 16, clang 23 and x86_64. Outside ctest, a 1.64 M-run spec fuzz on the key leaves 3 failing runs (unison 3 with felt lambda 6.0 and 9.0 s/m at 22.05 kHz, and 0.81 s/m at 11.025 kHz), all of which also fail at 6ef891d (94 840 failures there). pytest: one string on A0/C4/C7 x 3 velocities plus C4 unison 3; energy never rises after the contact | < 1e-9, zero non-convergences |
 | T6 uncoupled string partials | worst 4.4e-5, 3.9e-5, 6.0e-5 cent (A0, C4, C7), against n f0 sqrt(1 + B n^2) with mu, f0 and B computed in the test from the physical inputs. The engine's own values agree to 1e-12. Every excited partial n <= 20 is checked; n = 8 and 16 sit on the strike node at L/8 | < 0.5 cent |
 | T7 C4 contact time | 4.21, 4.08, 3.40, 3.27, 3.19, 3.08, 2.98 ms at velocity 10 ... 127 | 1.5-5 ms, strictly decreasing |
 | T8 velocity timbre, single string | centroid ratio A0 2.06, C4 1.90 (551 -> 1048 Hz), C7 1.33 (1.3262, a 2.0% margin); all three asserted | >= 1.3 |
@@ -16026,10 +16034,10 @@ A6 sub-steps the contact: reproduced and fixed under "Top-octave sub-stepping" a
 | C7 | 10 | 0.61 | 1.88 | 7.6 | -42.5 | gated (below the R128 gate; null in features.json) | 1032 |
 | C7 | 127 | 6.00 | 1.08 | 110.3 | -17.6 | -39.0 | 2589 |
 
-**Benchmarks** (release; medians of 5 interleaved A/B rounds against ee3eba7; dcd5a60 is the tree
+**Benchmarks** (release; medians of 5 interleaved A/B rounds against 6ef891d; f012d42 is the tree
 before the reviews)
 
-| Benchmark | 328099d | ee3eba7 | dcd5a60 | Share of one core at 48 kHz |
+| Benchmark | 8b088df | 6ef891d | f012d42 | Share of one core at 48 kHz |
 | --- | --- | --- | --- | --- |
 | C4 key, 1 string (2 x 44 modes), hammer, board | 224 ns/sample | 220 | 244 | 1.1% |
 | C4 key, 3 unison strings | 534 ns/sample | 534 | 602 | 2.6% |
@@ -16041,7 +16049,7 @@ before the reviews)
 | Spring-damper change and re-prepare (control rate) | 2.5 us | | | |
 | Multi-contact fallback: 8 walls on a 0.14 mg body at 96 kHz | 24.4 us/step | | | 2.3x the 96 kHz period |
 
-- The 1-string key is +2.0% against ee3eba7, slower in all 5 rounds. The 3-string and
+- The 1-string key is +2.0% against 6ef891d, slower in all 5 rounds. The 3-string and
   40-mode keys are within noise (+0.6%, +0.7%).
 - The strike window changed by +0.5% (fix agent) to +2.4% (verifier) in rounds 3-4. The
   piano verifier found the same +2% on the key's idle path, which runs no contact code, so
@@ -16083,7 +16091,7 @@ before the reviews)
 | Port contract | 1-16 ports x 12 and 37 modes, float and double: flows match a double reference, f+ = flow_free + Y0 e, Y0 symmetric and PSD (Cholesky) | (unit) |
 | Sleep and wake | at 48 kHz, sleeps at >= 50 ms and < 50 ms + 1 control period of observed quiet. A wake is bit-identical to an awake bank at rest, also a wake by set_state (the hammer throw). Each port has its own quiet threshold. Holds over one hour are refused, and the tick count is capped (UBSan clean at fs = 2e12). Cluster sleep and wake under the T3 audit: worst per-step balance 6.3e-16. Refused for string banks, hosts and rigid-port banks, each rule tested on its own. 66 of 66 mutants caught | (unit) |
 
-**Benchmarks: modes per sample per core** (release, float, one bank, two ports; at ee3eba7)
+**Benchmarks: modes per sample per core** (release, float, one bank, two ports; at 6ef891d)
 
 | Bank | Time per sample | Modes per sample per core at 48 kHz |
 | --- | --- | --- |
@@ -16127,7 +16135,7 @@ before the reviews)
 
 ## CI status
 
-**Local** (`scripts/ci_local.sh`, each job in its own build tree, at 328099d):
+**Local** (`scripts/ci_local.sh`, each job in its own build tree, at 8b088df):
 
 | Job | Result |
 | --- | --- |
@@ -16144,18 +16152,18 @@ before the reviews)
 | fuzz-full (T4, 10 000 float and 10 000 double scenes) | pass in 726 s. Float: 9 902 scenes (98 rejected), 0 non-finite, 0 energy violations, worst excess 2.3e-2 of the bound, 182.5 M active contact steps, 19 counted Newton failures (71 before round 3, 756 before round 2). Double: 9 928 scenes, worst 1.2e-2 of the bound, per-step balance 6.9e-13 on converged steps, contact passivity -6.0e-16 on every step, 0 unconverged steps in 185.0 M (92 before round 3, 1 660 before round 2) |
 | embedded-m7 | not run here (no arm-none-eabi-gcc); passes in GitHub Actions with the real toolchain |
 
-The first local run of round 3's merge (a180f21) failed gcc, asan, rtsan and universal on
-two contact tests that held only for Apple clang's rounding; e0d0d72 fixed them (see the
+The first local run of round 3's merge (9e4e9c7) failed gcc, asan, rtsan and universal on
+two contact tests that held only for Apple clang's rounding; 82f7c3d fixed them (see the
 round-4 table).
 
 **GitHub Actions**
 
 | Run | Commit | Result |
 | --- | --- | --- |
-| 1 | 741f96d (before the fixes) | 8 passed, 6 failed: lint, python (both OSes), bench and embedded-m7 at configure ('ccache: not found', as conf15 predicted); windows-msvc (no Visual Studio 2022 on windows-2025) |
-| 2 | de55400 | 12 of 13 passed. windows-msvc compiled the core and every test but one under MSVC 14.52, then failed on C4459: a local kPi in string_modes.hpp hid a test's global |
-| 3 | 3f9d5ee | 14 of 14 passed, windows-msvc and the new python-double included (fuzz-full runs nightly only) |
-| 4 | ad46daa (after rounds 3 and 4) | 14 of 14 passed in 11 min: the first real run of the round-3/4 code on Linux (gcc, clang), Windows MSVC and Intel macOS, of the SHA-pinned actions, and of the new clang 20 install for RTSan. fuzz-full runs nightly only, once ci.yml is on main |
+| 1 | e93d561 (before the fixes) | 8 passed, 6 failed: lint, python (both OSes), bench and embedded-m7 at configure ('ccache: not found', as conf15 predicted); windows-msvc (no Visual Studio 2022 on windows-2025) |
+| 2 | 49e0e8e | 12 of 13 passed. windows-msvc compiled the core and every test but one under MSVC 14.52, then failed on C4459: a local kPi in string_modes.hpp hid a test's global |
+| 3 | 044a802 | 14 of 14 passed, windows-msvc and the new python-double included (fuzz-full runs nightly only) |
+| 4 | 4bebe18 (after rounds 3 and 4) | 14 of 14 passed in 11 min: the first real run of the round-3/4 code on Linux (gcc, clang), Windows MSVC and Intel macOS, of the SHA-pinned actions, and of the new clang 20 install for RTSan. fuzz-full runs nightly only, once ci.yml is on main |
 
 ---
 
@@ -16224,7 +16232,7 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
      E0 over the run, while T4's bound holds. Float banks are further off: -0.11 of the
      step scale in one extreme scene.
    - On gross-dominated steps the -1e-12 tolerance can exceed T4's per-step allowance:
-     7 of 5000 extreme passivity-fuzz scenes exceed T4's double bound (10 at ee3eba7).
+     7 of 5000 extreme passivity-fuzz scenes exceed T4's double bound (10 at 6ef891d).
      Bounding the gross part by T4's allowance removes 3 of the 7 but raises unverified
      steps 2.2x.
    - Recurring passive failures remain in undamped chains of light bodies. Since round 4
@@ -16414,11 +16422,11 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       hash per table in every build, the float configuration reading the same files, and no
       float32 values reaching the double path's coupling weights. The DESIGN.md lines named
       above carry ADR-0003 9.4's text as approved.
-    - **Status:** ADR-0003 carries the DESIGN.md text (ab035f8, 160c4df), and the switch merged
-      as 80610cb. The benchmark baseline in double is committed (2026-12-11); the string kernels
+    - **Status:** ADR-0003 carries the DESIGN.md text (2b95c0a, 7789aeb), and the switch merged
+      as 2ef2ab9. The benchmark baseline in double is committed (2026-12-11); the string kernels
       written for double (ADR-0003's P5, next by open question 26) are built as P5a, merged as
-      190be64 (PR #4), its sign question decided on 2026-12-12 (its question 2), and 6.3's layout
-      and kernel changes as P5b, merged as b3aa86e (PR #5). 6.3's negated
+      7d93a24 (PR #4), its sign question decided on 2026-12-12 (its question 2), and 6.3's layout
+      and kernel changes as P5b, merged as 677f8d3 (PR #5). 6.3's negated
       columns change zero signs in the reference build too, so they came as their own Level-1
       step of signed zeros (P5b's question 4), approved on 2026-12-13 with plain four-slot padding
       and merged into `m3/p5b`. Open question 25 decided that
@@ -16429,9 +16437,9 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
     - **Decided:** Windows leaves the project's scope for the backlog. CI dropped its two
       Windows jobs, `build-test (windows-msvc)` and `plugins (windows)`, with this entry
       (`.github/workflows/ci.yml`; `scripts/ci_local.sh` never ran them). Both had failed in
-      every hosted run since bd14aaf (bd14aaf, fbf823b and ab035f8): MSVC's C4244 under `/WX`
+      every hosted run since 0e3cfa9 (0e3cfa9, 7de17bb and 2b95c0a): MSVC's C4244 under `/WX`
       at `tests/cpp/test_dampers_layout.cpp:240-241`, a double passed to the float
-      instantiation's `T`, in a test from the dampers' cleanup (fc9d172). It stays unfixed, as
+      instantiation's `T`, in a test from the dampers' cleanup (1440b96). It stays unfixed, as
       asked. Ninja stopped there, so MSVC has never compiled the double instantiations of the
       tests on `bdsm::sample_t` either.
     - Kept as they are, untested: the MSVC branches in CMake and in the code, and
@@ -16443,11 +16451,11 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       windows, stop burning tokens on something that probably won't be built". So no ADR:
       L642 and L599 lost Windows directly, L588 stays (it records what M0 built), and ADR-0003's
       Windows items are dropped with the rest, its accepted text left as it was.
-    - The backlog item, if Windows comes back: the two jobs as ci.yml had them at 80610cb, the
+    - The backlog item, if Windows comes back: the two jobs as ci.yml had them at 2ef2ab9, the
       C4244 above, a first MSVC build of the double instantiations, and ADR-0003's Windows
       items.
 
-25. **The audio path's edge (decided 2026-12-07).** Since the switch (80610cb) the engine
+25. **The audio path's edge (decided 2026-12-07).** Since the switch (2ef2ab9) the engine
     computes in double, but its outputs are float: the keys and the case write float buffers,
     bdsmcore returns float32 arrays, bdsmrender rounds a key's output to float32 before its float64
     `--hq` decimation, and the facade, the safety limiter and BDSM Piano's I/O are float (BDSM Piano
@@ -16470,13 +16478,13 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
     (the dd type, built on `m3/p1-1b`, not yet verified) is parked until P1.6. ADR-0003 9.1
     carries the amendment.
     - **Status:** P5 is built in two halves. P5a (the SIMD layer and the string kernels written
-      for double) merged as 190be64 (PR #4). P5b (the rest of 6.3) is on `m3/p5b`, PR #5. On
+      for double) merged as 7d93a24 (PR #4). P5b (the rest of 6.3) is on `m3/p5b`, PR #5. On
       2026-12-13 you decided its thirteen questions: the negated columns and plain four-slot
       padding, a Level-1 step of signed zeros built on `m3/p5b-neg` (PR #6), are approved and
-      merged into `m3/p5b` (fc5f69d); the 4-mode blocks are dropped (952ddc5); ADR-0003 6.3 is
-      amended (8dbe0ab). `BM_StrikeMove/0`'s fix (P5b's question 9) landed as 50adb12, and
-      `scripts/level0`'s (its question 7) as 0c8ff15 and 00164f3; you approved ADR-0003's
-      wording on 2026-12-14, and P5b merged as b3aa86e (PR #5). P1.1a merged as 07938b4 (PR #3).
+      merged into `m3/p5b` (7f78091); the 4-mode blocks are dropped (dfccf6e); ADR-0003 6.3 is
+      amended (cc9b454). `BM_StrikeMove/0`'s fix (P5b's question 9) landed as 9ef9192, and
+      `scripts/level0`'s (its question 7) as 3b7d012 and 92f0dfd; you approved ADR-0003's
+      wording on 2026-12-14, and P5b merged as 677f8d3 (PR #5). P1.1a merged as 83d7dd8 (PR #3).
       P3 is next.
 27. **Intel Macs (decided 2026-12-13).** You: "stop focusing on the intel mac, this work will
     never run on a non arm mac".
@@ -16494,8 +16502,8 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
     - Moot for Macs: P5b's question 10 (its Intel Mac estimate). At the SSE2 floor only Linux
       x86-64 builds remain, where its proposal (a) holds.
     - Before this, two CI fixes were made for the Intel job: the job without Homebrew's ccache
-      (e1d1bd1, now gone with the job), and P1.1a's probe judging only calls that recur in the
-      same block (829f4f1). The probe fix stays, since task-wide counts are noisy on any macOS
+      (144126d, now gone with the job), and P1.1a's probe judging only calls that recur in the
+      same block (a45de82). The probe fix stays, since task-wide counts are noisy on any macOS
       runner, as PR #3's arm64 failure showed.
 28. **P3 with several solver clusters (decided 2026-12-14).** On 2026-12-13 you asked to start
     researching drums and winds, "since the core engine and parallel work will be used by all".
@@ -16552,8 +16560,8 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       - *B*, P1.5's single-threaded benchmarks at 10 repetitions and 0.5 s: CV median 1.45%, max
         2.67%. Minima (medians): the typical scene 32.48 us (32.59), pedal down 30.54 (30.86),
         `StringKey/1/0` 10.00 (10.22).
-      - *The new baseline.* `bench/baseline.json` is now A: after P5, at 1872d14's code, 215
-        benchmarks, with the host name and executable removed. It replaces aa0e92b's baseline from
+      - *The new baseline.* `bench/baseline.json` is now A: after P5, at d237f93's code, 215
+        benchmarks, with the host name and executable removed. It replaces 3fe3721's baseline from
         before P5; against that one, A's typical scene is x0.711. `compare.py` passes A2 against it.
       - *A quieter session* needs Spotlight's indexing paused, or the project folder added to
         Spotlight's privacy list in System Settings, which only you can do.
@@ -16571,21 +16579,21 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       library, the records and the lockstep driver. Leg B and the reference driven twice give 0
       differences, and the proxy's facts are unchanged. Its independent check found that Leg A
       recorded only the hammers' and some boards' modes every sample, so a change confined to
-      another bank's modes could pass; fixed in c5b41b1 (every mode every sample). Merged into
-      `main` on its own as aaa1f50 (PR #9), once CI passed (16 checks).
-    - **P3.2 built on 2026-12-19** on `m3/p3` (its entry under M3, above; b5df28c, the note, to
-      86f601c): the executor, `JobSlots`, the tickets and the job plan in the core; `ParkWait` in
+      another bank's modes could pass; fixed in 8f02db2 (every mode every sample). Merged into
+      `main` on its own as 327e57c (PR #9), once CI passed (16 checks).
+    - **P3.2 built on 2026-12-19** on `m3/p3` (its entry under M3, above; d140014, the note, to
+      55f8ba3): the executor, `JobSlots`, the tickets and the job plan in the core; `ParkWait` in
       `pools/`; the test pool. The synthetic job keeps its serial twin's bits at P = 1-8 under
       `SpinWait` (TSan too), `ParkWait` and `SerialSync`; the three commits that change core lines
       give 0 digest differences in Leg B; the real-time checks and RealtimeSanitizer find nothing;
       every protocol mutant is caught (M6a also in CI's tsan label, as an expected failure); the M7's
       job smoke and nm check pass here with GCC 14.3.1 (CI's embedded-m7 job still to come). Its one
-      check (at 15f25cb) found four code defects and three errors in the write-up, fixed in one batch
-      (d7fd2fe to b8e3b6f and this entry). Merged into `main` as 90fec46 (PR #10) once CI passed
+      check (at ebfd322) found four code defects and three errors in the write-up, fixed in one batch
+      (76f675c to 0d96a90 and this entry). Merged into `main` as 775d617 (PR #10) once CI passed
       (16 checks, after three Linux and macOS test fixes: x86's MXCSR flags, Linux's inherited
       flush-to-zero, the wrap check's coverage bound on 3 vCPUs).
-    - **P3.3 built on 2026-12-20** on `m3/p3-3`, from `main` at f53a70a (its entry under M3, above;
-      8cb1ff7 to this entry): each cluster's job plan, carved at `init()` and built at every
+    - **P3.3 built on 2026-12-20** on `m3/p3-3`, from `main` at 3ed4992 (its entry under M3, above;
+      fb5c595 to this entry): each cluster's job plan, carved at `init()` and built at every
       `prepare()`; the job path, schedule S1 on rows (the driver's serial stages, row units, staged
       inputs, hooks); the assemblies' `process()` through jobs; T21's Leg A on every scene of the
       library, through the serial executors and the test pool at P = 1-8 under every policy, 0
@@ -16600,34 +16608,34 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       contact work, had another sign of zero in step() than in the job path (fixed with
       `bdsm::min_num`). The others were Apple clang 17's function effects, T21's coverage on 4-vCPU
       runners, the ASan build out of memory, and P6.1's fork case on the 3-vCPU macOS runner (the
-      entry's "CI's first run" and "CI at 5279a3f").
-      Merged into `main` as 224bb9d (PR #19) once CI passed (16 checks; plugins (macos) re-run
+      entry's "CI's first run" and "CI at 75527e6").
+      Merged into `main` as 41c9bad (PR #19) once CI passed (16 checks; plugins (macos) re-run
       once, its runner never assigned; the sanitizers job in 89 minutes on one runner, under the
       120-minute limit P3.3 set).
     - **P3.5's range kernels built on 2026-12-20** on `m3/p3-5-kernels` (their entry under M3,
       above), as follow-up C has them: their own PR at the start of P3.5. The fused kernels' range
-      form (80e7169, e2f149f) and its string-level forms, StringLayout's segment units and
-      ModalBank's per-bank units with the decisions and the rows (f816d43, 828f357, b117363). Every
+      form (efb26a7, 569d492) and its string-level forms, StringLayout's segment units and
+      ModalBank's per-bank units with the decisions and the rows (395f91c, aaaa438, b9bb6f0). Every
       partition of short strings and random ones of long strings give the whole kernels' and the
       whole steps' bits (0 differences, NEON and the scalar backend here; x86-64 compile-checked, CI
       runs it); the mutants are caught (12 of the kernels, 17 of the string-level forms, the plan's
       M23 and M24 among them); Leg B finds no digest difference for each commit that changes core
       lines but in the test cases the commit extends; the whole kernels' instructions are unchanged
-      in every A/B (the binaries byte-identical but for 056973d's range units and their benchmark).
+      in every A/B (the binaries byte-identical but for d68c2fc's range units and their benchmark).
       No core source calls the range form yet: P3.5 proper builds the cluster's phases on it, after
       P3.4. Its first adversarial round found three code defects (an empty first range run as a
       second first unit, untested -0 on three sum paths, a guard gap) and three in the write-up,
-      fixed in one batch (694854f, 737c72c, 056973d, 724be70).
+      fixed in one batch (678638e, 45e9265, d68c2fc, 95550d8).
       Its second round found one code defect (in the tests) and two in the write-up, its third two
       in the code (the tests) and two in the write-up (one a nit), each fixed in one batch. Merged
-      into `main` as 86f4814 (PR #18) once CI passed (16 checks; the sanitizers job after one
+      into `main` as ccf96be (PR #18) once CI passed (16 checks; the sanitizers job after one
       re-run: its first runner, slow on every test, hit the job's 90-minute limit with no test
       failing).
     - **P3.4 built on 2026-12-21** on `m3/p3-4`, PR #27 (its entry under M3, above): a host bank's passes split
       into mode and port ranges when asked, the sub-stepped groups' begin, runs and commit as units, and
       a wired key's outputs in a unit that trails the cluster; T21's Leg A on 31 scenes, 0 differences at
       P = 1-8; every commit that changes core lines, 0 differences in Leg B; M10, M17, M20 and M21 caught.
-      Merged into `main` as c859f4d (PR #27) once CI passed.
+      Merged into `main` as 050dd7b (PR #27) once CI passed.
     - **Carrying on (decided 2026-12-22).** Asked whether both sessions should go on to the end of P3 and P6,
       coming back only for decisions and to pick a night for measurements, or stop after each step: "have them
       carry on to the end of P3 and P6".
@@ -16635,10 +16643,10 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       row between two folds, a string's mode and port ranges on every path that steps one, and
       `MultiClusterJob`, several clusters in one job with the assemblies' way into it, all by request: the
       piano's default plan is unchanged. T21's Leg A on 40 scenes and six joint ones, 0 differences at
-      P = 1-8; Leg B's scenes and the reference renders, 0 differences against c859f4d; M23, M24 and the
+      P = 1-8; Leg B's scenes and the reference renders, 0 differences against 050dd7b; M23, M24 and the
       protocol's mutants on real clusters caught. Two rounds found no wrong bit of a job and no race in it.
-      Merged into `main` as cd0c1df (PR #29) once CI passed.
-    - **P3.6 built on 2026-12-22**, merged as 38d15c4 (PR #34; its entry under M3, above), P3's exit: every scene of
+      Merged into `main` as f7e2f88 (PR #29) once CI passed.
+    - **P3.6 built on 2026-12-22**, merged as ec0a184 (PR #34; its entry under M3, above), P3's exit: every scene of
       T21's library at every P of 1-8 under all seven policies, T4's random clusters and the configuration fuzz
       on threads, ThreadSanitizer at P = 1-8, Leg B against `main` before P3: 0 differences; every mutant of P3's
       list caught where the plan expects it. The threaded runner's first numbers are report only; P3's
@@ -16686,69 +16694,69 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       `.noindex`, which Spotlight does not index (a local measure; no Spotlight setting changed; its
       effect measured in the session). ADR-0003 7.5 records the change.
     - **A follow-up note (approved 2026-12-20).** After P6.0 merged, you approved a second
-      ADR-0003 note ("yes"): 5.6 and risk 17 point to P6.0's target (11.0, 5a48ae3), and 7.5 gives
+      ADR-0003 note ("yes"): 5.6 and risk 17 point to P6.0's target (11.0, 4045afb), and 7.5 gives
       P3's own session after P3.6 question 11's conditions (Spotlight left on, no load-below-2
       gate, each number with its load and spread).
-    - **P6.1 built on 2026-12-21** on `m3/p6-1` (its entry under M3, above; 37afb15 to this entry):
+    - **P6.1 built on 2026-12-21** on `m3/p6-1` (its entry under M3, above; 7ba0168 to this entry):
       the block pool in `pools/` (`BlockPool<Wait, Holds>`, `OfflinePool`) with its platform parts
       (the thread classes, the topology, the fork guard) and two tools, on synthetic jobs. The serial
       twin's bits hold through both pools at every P they run, with workers absent, late, resting,
       parked early, stopped or dead; the one core change is a comment. Its tests found one defect in
-      the pool, fixed (9f4e5ab, for review); W1-W6 are caught; `ci_local.sh`'s dev, release, asan,
-      tsan, rtsan, gcc and lint jobs pass. Its one check (at c30f697) found two code defects, both
+      the pool, fixed (4719a38, for review); W1-W6 are caught; `ci_local.sh`'s dev, release, asan,
+      tsan, rtsan, gcc and lint jobs pass. Its one check (at 7a58094) found two code defects, both
       fixed with a test that fails first: the rest rule sat out every other block in back-to-back
-      blocks shorter than 100 us (`rest_min` now 10 us, afea784), and the facts' two slots met at the
-      seq's wrap (latent; 9f75574); and six write-up findings, fixed (7d00ba5, 979e867). Then its PR:
+      blocks shorter than 100 us (`rest_min` now 10 us, c2624d8), and the facts' two slots met at the
+      seq's wrap (latent; c4bd02b); and six write-up findings, fixed (e3a638b, c0a459d). Then its PR:
       CI's first run failed three of the pool's cases on CI's runners, none by a bit (on Linux the rest
       rule holds by the pool's measure, not always by the kernel's, now stated in block_pool.hpp and
       reported by the Linux tests; on the 3-vCPU macOS runner a race of the hold points with the 2 ms
-      spin cap), fixed in 44208bc. Merged into `main` as a14b247 (PR #20) once CI passed (16 checks,
+      spin cap), fixed in b0f83d0. Merged into `main` as ca97b8a (PR #20) once CI passed (16 checks,
       the sanitizers job in 80 minutes on a slow runner).
     - **Your answers after P6.1's CI (2026-12-21).** You: "yes I'll take your recommendations", on
       the two questions then open. The rest rule is made exact on Linux in P6.2, not in P6.1 (P6.1's
       open question "Linux: when does a worker sleep?"; the P6 plan's P6.2 lists it). CI's ASan job
       is split across two runners now, as its own PR (its entry under M3, above).
-    - **P6.2 built on 2026-12-21** on `m3/p6-2` (its entry under M3, above; 700512e to this entry): the
+    - **P6.2 built on 2026-12-21** on `m3/p6-2` (its entry under M3, above; 2d84b53 to this entry): the
       real-time pool with its worker classes, the timed spin, the process's budget and the block's
       records, on synthetic jobs, and the exact rest rule on Linux (the futex itself, after a 4 us
       poll). The serial twin's bits hold at every P from 1 to 8, with a worker's class failed or
       pending, workers left out by the budget, absent or resting, and the cap lowered. Its one check
-      found 17 things, all confirmed, none a wrong bit, a race or a hang, fixed in one batch (6afd9a9).
-      Merged into `main` as a991f3b (PR #23).
+      found 17 things, all confirmed, none a wrong bit, a race or a hang, fixed in one batch (cde1af3).
+      Merged into `main` as 5e2dca7 (PR #23).
     - **ADR-0003's line on the park on Linux (2026-12-21).** Asked whether 5.2's P6 note should take the
       line in P6.2's open questions, you: "i approve adding it". It is the note's last bullet.
-    - **P6.3 built on 2026-12-21 and 22** on `m3/p6-3` (its entry under M3, above; 3ddb780 to this
+    - **P6.3 built on 2026-12-21 and 22** on `m3/p6-3` (its entry under M3, above; 0de9285 to this
       entry): the real-time pool's workgroups on macOS, JUCE-free. A private interval, which one worker
       drives with each block's own times (VST3); a ring that takes the host's workgroups from the audio
       thread to the workers and never frees one there (AU, Standalone); and each worker's one
       membership, changed outside its region. The serial twin's bits hold at every P from 1 to 8 with
       the membership moving. Its one check found ten things, one of them a code defect that could have
       ended a host's process, provoked only by hand; a second round on the fixes found none in the
-      code. Merged into `main` as 33628ff (PR #28).
+      code. Merged into `main` as b70a991 (PR #28).
     - **ADR-0003's two lines after P6.3 (2026-12-22).** Asked whether the workers should go back to the
       pool's private interval when the host's ring gives up, and whether 5.2's P6 note should say that
       any thread may join a workgroup, you: "i approve both". They are the note's last two bullets, and
-      the first is built, on `main` as 4edf157 (P6.3's entry, "After the merge").
+      the first is built, on `main` as 47c8061 (P6.3's entry, "After the merge").
     - **On to the end of P3 and P6 (2026-12-22).** Asked whether both sessions should carry on to the end
       of P3 and P6, coming back to you only for decisions and to pick a night for the measurements, or
       stop after each step as before, you: "have them carry on to the end of P3 and P6". So P6.4, P6.5,
       P6.7 and P6.8 follow, one PR each, merged once CI is green; P6.6 goes to the session that builds P3.
-    - **P6.4 built on 2026-12-22** on `m3/p6-4` (its entry under M3, above; 223d439 to this entry): the
+    - **P6.4 built on 2026-12-22** on `m3/p6-4` (its entry under M3, above; 8e6ae4f to this entry): the
       engine's facade opens one block of an executor per `process()`. The front end gives a ceiling or an exact
       number of participants, and under a ceiling the instrument says how many the block needs. StubPiano's keys
       are the first job of an instrument, with the serial render's bits at every P from 1 to 8. Its one check,
       two reviewers, found no defect in the code and 17 holes in the tests, all closed. PR #31.
-    - **P6.5 built on 2026-12-22** on `m3/p6-5` (its entry under M3, above; 415c3e6 to this entry): every
+    - **P6.5 built on 2026-12-22** on `m3/p6-5` (its entry under M3, above; c0496b1 to this entry): every
       instance of BDSM Piano has a pool of its own, the real-time one for a live host and the offline one for a render,
       and plays its blocks on as many threads as the user's one setting, the machine and the rules allow, with the
       serial engine's bits. Its one check, four reviewers, found defects in the code this time (threads that never
       came back after a render or a device change, two ways to end a host's process), all fixed. The setting
       is read at a prepare or while it plays, as a second setting says (your decision). PR #33.
-    - **P6.6 built on 2026-12-22**, merged as 8b2bc17 (its entry under M3, above): `threads=` on bdsmcore's keys and
+    - **P6.6 built on 2026-12-22**, merged as 4d10a5e (its entry under M3, above): `threads=` on bdsmcore's keys and
       `bdsmrender --threads`, 1 by default until A7, the same bytes at every count. Its one check found two defects,
       both fixed: a child of `fork()` that could get a key half rendered (`main` had it too), and a render of more than
       2,147,482,624 samples that never ended. PR #36.
-    - **P6.7's program built on 2026-12-22**, merged as 886a4ca (its entry under M3, above): the pools under a live host,
+    - **P6.7's program built on 2026-12-22**, merged as 4c48e1b (its entry under M3, above): the pools under a live host,
       hours long if need be, and the script that runs the night. It changes no engine code. Its one check, one
       reviewer, found two measurements that did not measure what they said, both mended. The numbers wait for the
       night that you pick. PR #35.
@@ -16759,7 +16767,7 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
     - **Question 9 (a) and (b) of the physics roadmap.** The builder reads each string's data from a table, so that a
       better string later is a change of data; and each string of a unison may hang farther from its hammer, 0 by
       default.
-    - **Status:** A5 merged as 9d99861 (PR #38), A7's first half as 5b92c23 (PR #40); its second half is on
+    - **Status:** A5 merged as 8a6685a (PR #38), A7's first half as 1cc2f1c (PR #40); its second half is on
       `m3/a7-tests` (PR #41).
     - **T9's damped half, decided 2026-12-23** (A7's second entry, under M3, above): C3's second partial is asked for
       20 dB, not 30, which belonged to a faster damper than the approved table's.
@@ -16801,11 +16809,11 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       27 instead of 17 to 24.
     - **T9** hardly moves: at most 24.3 dB between C3 damped and held instead of 23.4, and 24.2 instead of 23.9 for
       its partial 2.
-    - **P6.7's second program built on 2026-12-22**, merged as bd4b463 (its entry under M3, above): what the claims of
+    - **P6.7's second program built on 2026-12-22**, merged as 5b95d94 (its entry under M3, above): what the claims of
       ADR-0003 5.4 cost, against a static gang that has none, and what keeping the units in place is worth. P3's night
       runs it. Its one check, one reviewer, found that two of its three ways were not what they said; both are
       rewritten. PR #37.
-    - **P6.8 built on 2026-12-23**, merged as bd4b463 (its entry under M3, above): pluginval and auval run with the plug-in's
+    - **P6.8 built on 2026-12-23**, merged as 5b95d94 (its entry under M3, above): pluginval and auval run with the plug-in's
       threads on, and fail unless its own report shows them at work; the nightly plays the pools' random lives at
       length; and the entry says of every item of P6 what shows it, and what is still open. PR #44.
     - **P6 closed on 2026-12-24** with the measurement night's numbers (its closing entry under M3, above).

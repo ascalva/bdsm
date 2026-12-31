@@ -379,7 +379,7 @@ void store_shelf(const ShelfCoeffs& sc, double& b0, double& b1, double& p) noexc
 /// deterministic for a seed.
 ///
 /// How close the search comes. For L = 16 it was checked, when this rule was written (commit
-/// 2b438b7), against an exhaustive search (a subset sum over the window's primes) for totals 512-4000
+/// f8147d5), against an exhaustive search (a subset sum over the window's primes) for totals 512-4000
 /// and every 7th total to 20000, spreads 0-0.9 and seeds 1-4: it refuses only where no such set
 /// exists. For L = 32 no spread has a set below a total of 2704: the 32 primes from 17 to 163 sum to
 /// 2706. Tests: "FdnTail line lengths: ok only within 2 samples of the total"; "FdnTail 32 lines:
@@ -520,7 +520,7 @@ BDSM_ALWAYS_INLINE void fwht(T* v, int n) noexcept BDSM_NONBLOCKING {
   }
 }
 /// The 16-point transform. Nothing calls it since the network took 32 lines too (the tick calls
-/// fwht with L; commit 2b834ee); it stays as the 16-line form.
+/// fwht with L; commit 48c9b16); it stays as the 16-line form.
 template <class T>
 BDSM_ALWAYS_INLINE void fwht16(T* v) noexcept BDSM_NONBLOCKING {
   fwht(v, kLines);
@@ -767,7 +767,7 @@ class FdnTail {
   /// Infinite where a line's floor target underflows to 0 (eta near 1, a floor near Nyquist).
   /// Far above 1 for an eta too small for any section to follow (the most transparent loses
   /// about 1e-5 neper per pass at 16 kHz): 4.2e4 at eta 1e-12 and 2.3e193 at 1e-200 for the
-  /// stand-in at 48 kHz (measured 2026-12-05, commit 6bc5957), whose lines still pass at most their
+  /// stand-in at 48 kHz (measured 2026-12-05, commit c35abec), whose lines still pass at most their
   /// floor targets.
   [[nodiscard]] double fit_error() const noexcept { return fit_error_; }
   /// The parameters of the last successful configure().
@@ -980,7 +980,7 @@ class FdnTail {
 // No `extern template` declarations here: with them, clang emits this class's inline members as
 // available_externally in every including file, EliminateAvailableExternally turns them into
 // declarations that keep the sanitize_realtime attribute, and LLVM 20's RealtimeSanitizerPass then
-// crashes on a declaration (CI's rtsan jobs, clang-20, since the network merged in efb37e1).
+// crashes on a declaration (CI's rtsan jobs, clang-20, since the network merged in 8aa55f7).
 // fdn_tail.cpp still instantiates FdnTail for float and double.
 
 }  // namespace bdsm

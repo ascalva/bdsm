@@ -7,7 +7,7 @@
 //            its modes (today's piano has three times that) and the strings' own loss of that time, b1 0.30
 //            per second at A0 to 1.50 at C8.
 // INVARIANT: old_piano_key is default_piano_key as it stood on 2026-12-23, before the Steinway B's strings
-//            came in (at 7e4c12d), number for number.
+//            came in (at 553c2a1), number for number.
 // ENFORCED:  test: test_board_standin.cpp's "the spruce fixture is the board that ADR-0002's tables were made
 //            on"; the cases with numbers measured on the old keys.
 // SEE:       ADR-0002 1.1 (why the data changed) and 4 and 5 (the numbers computed with the old ones);

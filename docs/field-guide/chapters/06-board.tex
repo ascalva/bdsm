@@ -1,8 +1,8 @@
 % Chapter 6: the bridge, the soundboard and radiation. Sources: DESIGN.md ("Piano assembly",
 % "Conditioning and safety"); ADR-0001 3.4, 5.2, 9 (questions 5, 6, 13); ADR-0002 sections 4, 5,
 % 8.3, 9.2, 9.3, 10, 11; ADR-0004 (all); ADR-0005 (its notes on the board); PROGRESS.md (I5, I6, I7,
-% I8, A1, the wiring 1b1c45e and its review rounds, the double switch 80610cb, P3.3); the code at
-% 328b571 (core/include/bdsm/assemblies, resonators, output; core/src; bindings/python; tools/bdsmtools/fem).
+% I8, A1, the wiring 2c11197 and its review rounds, the double switch 2ef2ab9, P3.3); the code at
+% 0c03fb7 (core/include/bdsm/assemblies, resonators, output; core/src; bindings/python; tools/bdsmtools/fem).
 \chapter{The bridge, the soundboard and radiation}
 \label{chap:board}
 
@@ -1705,13 +1705,13 @@ column are explained in the notes below.
 \toprule
 Mechanism & Status & Where \\
 \midrule
-Two-axis bridge, 16 segments, rocking weights, signed tilt & \built & A1 (e06a798), 1b1c45e \\
-Analytic orthotropic stand-in (227 modes to 1.5~kHz) & \built & I5 (684b938) \\
-Far-field radiation to two mics & \built & I5, 1b1c45e \\
+Two-axis bridge, 16 segments, rocking weights, signed tilt & \built & A1 (69bd0ba), 2c11197 \\
+Analytic orthotropic stand-in (227 modes to 1.5~kHz) & \built & I5 (c2c3d7a) \\
+Far-field radiation to two mics & \built & I5, 2c11197 \\
 Kelvin-Voigt high-band elements and their drive & \built, to be removed & A1, ADR-0004 Q6 \\
-FDN tail, 32 lines, level rule & \built, to be removed from the board & I6 (ea4be35), 1b1c45e \\
-Case bank and action impactors & \built, not yet mixed & I7 (bba6862); A5 \\
-Safety limiter in the engine facade & \built & I8 (adb5b74) \\
+FDN tail, 32 lines, level rule & \built, to be removed from the board & I6 (0136905), 2c11197 \\
+Case bank and action impactors & \built, not yet mixed & I7 (9c46755); A5 \\
+Safety limiter in the engine facade & \built & I8 (d8ad586) \\
 Every board mode to $0.45\,\fs$ & \designed & ADR-0004 Q5 \\
 Mindlin modes & \designed & ADR-0004 Q2 \\
 Residual compliance with the static correction & \designed & ADR-0004 Q5, ADR-0005 Q2 \\
@@ -1727,11 +1727,11 @@ FEM tables, lid states, mic grid, air absorption & \planned & M10 (DESIGN.md) \\
 \end{center}
 
 \begin{notes}
-The chapter describes the code of \code{main} at commit 328b571 of 21 December 2026~\cite{bdsm}.
+The chapter describes the code of \code{main} at commit 0c03fb7 of 21 December 2026~\cite{bdsm}.
 Most of it rests on ADR-0002, sections 4, 5 and 8, and on ADR-0004. The project's records name the parts
-by the steps of ADR-0002, section 8.4. Step I5 is the board stand-in (merged as 684b938), I6 the delay
-network (ea4be35), I7 the case bank with its impactors (bba6862) and I8 the safety limiter (adb5b74).
-Step A1 is the two-axis bridge with its high-band elements (e06a798), and the commit 1b1c45e, which
+by the steps of ADR-0002, section 8.4. Step I5 is the board stand-in (merged as c2c3d7a), I6 the delay
+network (0136905), I7 the case bank with its impactors (9c46755) and I8 the safety limiter (d8ad586).
+Step A1 is the two-axis bridge with its high-band elements (69bd0ba), and the commit 2c11197, which
 PROGRESS.md calls the wiring, connected the stand-in, the network and the microphones to it. A2 is the
 host update service, and the chord assembly \code{KeyChord} came with A6, the sub-stepping of the top
 octave. Three steps are not built: A5, the builder that puts all 88 keys on one board, A7, the piano's
@@ -1811,7 +1811,7 @@ modes coupled to the board at the rim, and for physics instead of samples. Quest
 the coupling off to M10. The scheme of a step is that of ADR-0001, sections 5.3 and 5.4. The bound for
 sleep is gap B23 and the growth of the thump with velocity gap B20. The measurements are from
 PROGRESS.md, entry on step I7, and the cost of the ringing bank from its entry on the change to double
-precision (80610cb). The case is to be mixed in step A5, and its level is to be set by listening in A5
+precision (2ef2ab9). The case is to be mixed in step A5, and its level is to be set by listening in A5
 or A7.
 
 The calibration of the output and the delays of the microphones (Section~\ref{sec:brd-output}) also

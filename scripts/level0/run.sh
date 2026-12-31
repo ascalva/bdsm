@@ -11,7 +11,7 @@
 #   1. its digest patch applied: the first of kernel_digest.patch (the working tree's call sites),
 #      the patch make_patch.py makes for that tree (the block layout's call sites, P5b on, as an
 #      older tree writes them) and kernel_digest.contiguous.patch (the contiguous columns' call
-#      sites, e1d1bd1 and before) that applies with no fuzz. Each adds the same digest hook
+#      sites, 144126d and before) that applies with no fuzz. Each adds the same digest hook
 #      (kernel_digest.hpp) at the string kernels' call sites in StringLayout and ModalBank and at
 #      ModalBank's generic passes (a board's), hashing the same values in the same order (q, v and
 #      dv mode by mode; of a layout segment its modes, and whether its padding is inert, so that

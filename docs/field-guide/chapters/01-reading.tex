@@ -33,7 +33,7 @@ not depend on the division.
 In this first chapter we sketch the engine as a whole and say what the reader is expected to know. We
 then settle the language of the guide: its units and notation, the tags that separate what has
 been built from what has only been designed, and the names that the project gives to its documents, its
-steps and its tests. The text describes the engine as it stood on 21 December 2026, at commit 328b571 of
+steps and its tests. The text describes the engine as it stood on 21 December 2026, at commit 0c03fb7 of
 its repository~\cite{bdsm}. By then the parts of a piano, among them its strings, hammers, dampers
 and bridge and a simplified soundboard, had been built and tested, singly and in assemblies of up to
 sixteen keys. The complete instrument was still under construction, and the drums and winds existed only
@@ -437,7 +437,7 @@ code, and where it departs from the design, the design stands.
 
 The engine was still growing when this guide was written, and a good part of what we describe had been
 designed but not yet programmed. To keep the two apart we use four tags, which Table~\ref{tab:rd-tags}
-defines. They describe the branch \code{main} of the repository at commit 328b571.
+defines. They describe the branch \code{main} of the repository at commit 0c03fb7.
 
 \begin{table}[ht]
 \centering\small
@@ -467,7 +467,7 @@ something is done or computed in a certain way, it exists and has been tested. O
 designed we say that it will be done, or that the design calls for it.
 
 Work that has not reached \code{main} counts as not built, even when it is well advanced on a separate
-branch. At commit 328b571 this was so for two pieces of the parallel engine. One is the division of the
+branch. At commit 0c03fb7 this was so for two pieces of the parallel engine. One is the division of the
 board, of the sub-stepped keys and of the output into units of parallel work, and the other is the pool of
 real-time threads. Both are therefore called designed. A mechanism may also be in two states at once, and
 then the text says which part of it is in which. The \emph{anchors} of Chapter~\ref{chap:modes}, which
@@ -529,7 +529,7 @@ M11 Ship & x86 SIMD tuning, wider threading, CLAP host pools, HQ mode, WebView U
 & budgets met; release checklist & planned \\
 \bottomrule
 \end{tabularx}
-\caption{The milestones of the design document and their status at commit 328b571.}
+\caption{The milestones of the design document and their status at commit 0c03fb7.}
 \label{tab:rd-milestones}
 \end{table}
 
@@ -545,7 +545,7 @@ plans, so that P3.3, for example, is the third part of step P3.
 \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X
   >{\raggedright\arraybackslash}p{4.4cm}@{}}
 \toprule
-Label & What it names, and where & Status at 328b571 \\
+Label & What it names, and where & Status at 0c03fb7 \\
 \midrule
 I1--I8 & M3's steps that did not wait for ADR-0002 (its section 8.4): the plugin scaffold, the
 control layer, CI's plugin job, the Python piano scenes, the board stand-in, the high-band FDN
@@ -608,7 +608,7 @@ T11 & Resonator mode & M5 & T22 & Mode anchors & (ADR-0005) \\
 Label & Meaning \\
 \midrule
 Open question $n$ & the $n$th question in the list that the progress log keeps for the whole project,
-numbered 1 to 30 at commit 328b571 \\
+numbered 1 to 30 at commit 0c03fb7 \\
 Q$n$ & question $n$ of one decision record or one plan \\
 B1 to B37 & the gaps between the design document and a piano that can be built, as the specification map
 behind ADR-0002 found them (its section 8.3). The code calls the list the spec map, as in ``spec map
@@ -646,7 +646,7 @@ later milestones, and when it was answered the record was accepted. An ``open qu
 qualification is one of the numbered questions of the progress log, and since a number alone says little
 we add its subject, as in ``open question 23, on the precision of the audio path''. The entries of the
 progress log are cited by their title and date, commits by the first digits of their hash, such as
-328b571, and pull requests by their number, such as PR~\#19.
+0c03fb7, and pull requests by their number, such as PR~\#19.
 
 The code is cited by name. A file is given by its path from the root of the repository, such as
 \file{core/include/bdsm/rt/job.hpp}, a type or a function by its identifier, such as \code{ModalBank} or
@@ -677,7 +677,7 @@ one modal physics engine, whose C++ namespace is \code{bdsm}, drives instrument 
 same parts, namely resonators with ports, exciters, and junctions solved every sample. The number of
 string modes is from its section ``Strings''. The cost of the piano on one core is discussed, with its
 sources, in Section~\ref{sec:eng-budget-now}. Milestones M0 to M2 were reviewed and merged into
-\code{main} on 1 December 2026 (PR~\#1), and M3, ``Piano v0'', was in progress at commit 328b571, dated
+\code{main} on 1 December 2026 (PR~\#1), and M3, ``Piano v0'', was in progress at commit 0c03fb7, dated
 21 December 2026.
 
 The convention on units is in DESIGN.md, ``Conventions''. The sources of what is said about precision are
@@ -703,7 +703,7 @@ pass 1'' of PROGRESS.md, and the test assemblies and the pools with steps P3.3 a
 often mentioned are those of step P3, on the executor and the
 job protocol (\file{artifacts/m3/p3/P3-plan.md}), and of step P6, on the pools
 (\file{artifacts/m3/p6/P6-plan.md}); their questions are answered in PROGRESS.md under open questions 29 and
-30. At commit 328b571 README.md still listed a preset \code{macos-universal}, which had been removed from
+30. At commit 0c03fb7 README.md still listed a preset \code{macos-universal}, which had been removed from
 \file{CMakePresets.json} when Intel Macs were dropped on 13 December 2026 (open question 27); the README
 that accompanies this guide no longer does.
 

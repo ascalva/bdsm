@@ -119,7 +119,7 @@ def test_what_is_missing_is_named_and_stands_as_a_dash(tables, tmp_path: Path, c
     for fault in (
         "1-suite.json: cannot be read (cut short?)",
         "2-suite.json: not there",
-        "9256e23 has 0 rounds, its parent 8cb1ff7 0",
+        "4c3ebbd has 0 rounds, its parent fb5c595 0",
         "2-joins.jsonl: not there",
         "1-joins.jsonl: line 5 cannot be read, and is left out",
         "joins: 1 runs on ordinary threads, not real-time ones",

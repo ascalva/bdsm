@@ -1,7 +1,7 @@
 // ADR-0002 step A3 (dampers): review round 4's probes and findings, kept in the suite.
 //
-// Round 4 verified the dashpot's speedup (m3/dampers-cost at 67c6fc9). Its probes cover what the
-// suite did not, and each kills a mutant the suite let through; all of them pass at d86da9d:
+// Round 4 verified the dashpot's speedup (m3/dampers-cost at a5a3fa4). Its probes cover what the
+// suite did not, and each kills a mutant the suite let through; all of them pass at 431827c:
 //   1. A layout whose port capacity exceeds a run's port count (Capacity::ports 4 holding
 //      three-port damped strings, the damper on interior port 1). StringLayout::dashpot_terms
 //      reads the dashpot's Y0 row with the segment's own stride P, as the bank does
@@ -22,7 +22,7 @@
 // ports, which reach the result only through a solver port there. They compare layout runs with
 // arena strings (the per-bank path), bit for bit.
 //
-// Round 4's findings, fixed after d86da9d, and their tests:
+// Round 4's findings, fixed after 431827c, and their tests:
 //   (a) The step's dashpot had two sources: a run's free terms read the dashpot record's c
 //       (StringLayout::dashpot_terms, and the per-bank path's hybrid_free too), its effort the
 //       cluster's view synced at commits (Cluster::dashpot_effort), so a c set outside the commit

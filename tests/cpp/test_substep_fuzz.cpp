@@ -2065,7 +2065,7 @@ TEST_CASE("Sub-stepping configuration fuzz: shared groups, refusals and fresh tw
 }
 
 // As above, with each fast cluster's strings added in a random order at three of ten of its builds
-// (its init() numbers them anew; the verification of 74ae2c4 added it to its fuzz): a list attached
+// (its init() numbers them anew; the verification of 3b6cd43 added it to its fuzz): a list attached
 // before such a build names other strings by the same indices (prepare() refuses it), and an attach
 // after it may name a string the list holds already under its old index (refused).
 TEST_CASE("Sub-stepping configuration fuzz: fast clusters numbered anew", "[substep][fuzz][config]") {
@@ -2080,21 +2080,21 @@ TEST_CASE("Sub-stepping configuration fuzz: fast clusters numbered anew", "[subs
 }
 
 // Sequences the fuzz found failing, run in every ctest:
-//   - the verification of da70bfd's million sequences (seeds 2000001 to 3000000, dev) and its 320000
+//   - the verification of 253a2ee's million sequences (seeds 2000001 to 3000000, dev) and its 320000
 //     under asan (3000001 to 3320000): 2063329, 2210993, 2244995, 2371159, 2541753, 2598785, 2751436,
 //     2797815, 2815854, 2840932 and 3118476 each had prepare() take a list another host had built with
 //     the same numbering (the twin of the taking host started elsewhere, in the stale carry's rounding).
 //     The ownership model now refuses that outright (own_lists).
 //   - the same million: 2061582, 2703577, 2775910 and 2947766 had K = 1 depart from the host-rate key
 //     by 1.0e-11 to 3.8e-11 of a board floor of 1 um/s, at a contact's onset (end_k1 has the why).
-//   - the verification of 74ae2c4, with the held-state model checking every sequence (it skipped a
+//   - the verification of 3b6cd43, with the held-state model checking every sequence (it skipped a
 //     group once a list had held a string twice or the group had had more than kMaxStrings strings):
 //     71271166 and 71064138 attached a string its list held under another index (its fast cluster
 //     holding it twice), which took a fresh entry beside the string's own; 71000116, 71000119 and
 //     71000634 attached a string new to the group when every entry past the list's end was a string's
 //     the fast cluster held, and took one, losing that string's held state; with the fast clusters
 //     numbered anew (the case above), 73054073 and 73070571 attached a string its list held under its
-//     old index. Each such attach is refused now; on 74ae2c4's core each sequence fails at it.
+//     old index. Each such attach is refused now; on 3b6cd43's core each sequence fails at it.
 TEST_CASE("Sub-stepping configuration fuzz: the regression seeds", "[substep][fuzz][config]") {
   const std::vector<std::uint64_t> seeds = {2063329, 2210993,  2244995,  2371159,  2541753,  2598785, 2751436,
                                             2797815, 2815854,  2840932,  3118476,  2061582,  2703577, 2775910,

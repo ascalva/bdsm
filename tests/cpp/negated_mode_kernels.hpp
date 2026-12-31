@@ -1,6 +1,6 @@
 #pragma once
 // The frozen scalar kernels of legacy_mode_kernels.hpp (core/include/bdsm/resonators/mode_kernels.hpp
-// at aa0e92b, written for the compiler's vectorizer) with the free increment computed from the
+// at 3fe3721, written for the compiler's vectorizer) with the free increment computed from the
 // negated columns ndk = -delta and ncq = -c_q, fmadd(ncq, fmadd(h, v, q), ndk v), in place of
 // -fmadd(cq, fmadd(h, v, q), dk v), in namespace bdsm::negated_kernels: the oracle whose bits
 // tests/cpp/test_simd.cpp holds the layer's kernels to, signed zeros included, in every build (no

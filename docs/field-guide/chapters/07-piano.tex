@@ -998,8 +998,8 @@ Every string awake, estimated with the two-axis bridge: the least that typical p
 strict gate of string sleep, before the dampers' dashpots (about 5.5--22\% more), contacts, the FDN and
 sub-stepping (ADR-0002 3.9 and Q2) & --- & 88--99\% \\
 \code{BM_DamperTypical/0}: 468 strings, pedal up, 8 keys held, every string awake, dashpots engaged;
-float; at A3's merge (1c1b5e9) & 36.1 & 173\% \\
-The same after the dampers' cost work; float (393d17b) & 21.56 / 22.03 & 103.5\% / 105.8\% \\
+float; at A3's merge (58d0e01) & 36.1 & 173\% \\
+The same after the dampers' cost work; float (4277884) & 21.56 / 22.03 & 103.5\% / 105.8\% \\
 The typical scene (ADR-0003 3.1, \code{BM_DamperTypical/0}'s) in double, after P5's kernels
 written for double; benchmark session of 2026-12-19, at a 1-minute load near 5 (the protocol asks for
 less than 2) & 32.48 / 32.59 & 156\% / 156\% \\
@@ -1147,7 +1147,7 @@ String sleep & each string and each host owns its sleep state; a group rule by d
 independent policy kept for tests & ADR-0002 section~3: absolute rest behind a bridge gate
 (Section~\ref{sec:pno-sleep}), \designed{} \\
 Piano cost & the contiguous-mode layout with segmented reductions, benchmarked before the keyboard
-is built on it & built as step L (d423ea6) \\
+is built on it & built as step L (5dcf33b) \\
 Horizontal polarization & a separate horizontal bridge degree of freedom per segment (16 to 32
 rows), for the sake of accuracy & built as step A1 \\
 Board above its modal range & a passive resistance per segment feeding a high-band FDN & built in
@@ -1263,24 +1263,24 @@ Figure~\ref{fig:pno-steps} shows their order.
 Step & What it builds & Merged & Status \\
 \midrule
 I1 & plugin scaffold: JUCE 9.0.6, BDSM Piano (VST3, AU, Standalone), generic editor, sidechain bus,
-stable parameter IDs, JSON state v1, the engine facade over StubPiano & cab701f & \built \\
+stable parameter IDs, JSON state v1, the engine facade over StubPiano & 3573033 & \built \\
 I2 & control layer: MIDI decoding, CC88 and touch curve, release velocity, pedal and damper map, una
-corda latch, absolute-sample scheduling & 8dba018 & \built \\
+corda latch, absolute-sample scheduling & 156928b & \built \\
 I3 & CI \texttt{plugins} job: pluginval at strictness 8, auval, the RealtimeSanitizer harness & with
 I1 & \built \\
-I4 & Python: piano scene schema, control events, the T19 MIDI files, T9 helpers & 85db871 & \built \\
-I5 & board stand-in & 684b938 & \built \\
-I6 & FDN tail & ea4be35 & \built \\
-I7 & case bank and action impactors & bba6862 & \built \\
-I8 & safety limiter & adb5b74 & \built \\
-L & contiguous-mode layout & d423ea6 & \built \\
+I4 & Python: piano scene schema, control events, the T19 MIDI files, T9 helpers & ea25b5d & \built \\
+I5 & board stand-in & c2c3d7a & \built \\
+I6 & FDN tail & 0136905 & \built \\
+I7 & case bank and action impactors & 9c46755 & \built \\
+I8 & safety limiter & d8ad586 & \built \\
+L & contiguous-mode layout & 5dcf33b & \built \\
 G & ADR-0002 approved & 2026-12-05 & done \\
-A1 & two-axis segment system and high-band elements; wired to I5 and I6 & e06a798, 1b1c45e & \built \\
-A2 & control-rate host update service & c133816 & \built \\
-A3 & dampers in the cluster (then their cost work and cleanup) & 1c1b5e9 & \built \\
+A1 & two-axis segment system and high-band elements; wired to I5 and I6 & 69bd0ba, 2c11197 & \built \\
+A2 & control-rate host update service & b0da368 & \built \\
+A3 & dampers in the cluster (then their cost work and cleanup) & 58d0e01 & \built \\
 A4 & string sleep on the parallel step & --- & \designed \\
 A5 & piano builder: 88 keys, una corda, dampers, case, the live set, output & --- & \designed \\
-A6 & top-octave sub-stepping and its table; dampers on sub-stepped keys & 5e552aa & \built \\
+A6 & top-octave sub-stepping and its table; dampers on sub-stepped keys & 8ebbf03 & \built \\
 A7 & bindings and \texttt{bdsmrender} piano scenes; T9; T3, T5, T6, T7 on the piano; block-size
 and thread-count invariance; renders & --- & \designed \\
 A8 & T19 in the budget form, with the full board; the strict gate & --- & \designed \\
@@ -1288,7 +1288,7 @@ A9 & the plugin on the real engine and its pool; pluginval and auval; the Live c
 --- & \designed \\
 \bottomrule
 \end{tabularx}
-\caption{M3's steps (ADR-0002 8.4, ADR-0003 9.1) and their state at 328b571.}
+\caption{M3's steps (ADR-0002 8.4, ADR-0003 9.1) and their state at 0c03fb7.}
 \label{tab:pno-steps}
 \end{table}
 
@@ -1498,12 +1498,12 @@ Piano-string tension modulation, tuning & \planned{} (M4; Chapter~\ref{chap:cont
 Damper-felt noise, 97 keys & \planned{} (``later'') \\
 \bottomrule
 \end{tabularx}
-\caption{The piano's mechanisms and their status at 328b571.}
+\caption{The piano's mechanisms and their status at 0c03fb7.}
 \label{tab:pno-status}
 \end{table}
 
 \begin{notes}
-The state described in this chapter is that of the repository at commit 328b571 of 21 December
+The state described in this chapter is that of the repository at commit 0c03fb7 of 21 December
 2026~\cite{bdsm}. The commits of the steps named below are in Table~\ref{tab:pno-steps}.
 
 \emph{The assembly and its parts} (Sections~\ref{sec:pno-assembly} and~\ref{sec:pno-parts}). The piano
@@ -1529,7 +1529,7 @@ update service is step A2, and the lift at the note-on is gap B5. That a second 
 hook will need a dispatcher is noted in PROGRESS.md for M4.
 
 The two-axis bridge is ADR-0002's section 4 and step A1. The two decay times of C4 are in the entry of
-its wiring (1b1c45e), where they are fitted at the first microphone from 0.05 to 1~s and from 3 to 6~s;
+its wiring (2c11197), where they are fitted at the first microphone from 0.05 to 1~s and from 3 to 6~s;
 the 2.70 and 11.15~s of Section~\ref{sec:brd-bridge-result} are from the same entry and describe the
 volume velocity of the board, the aftersound from 10 to 15.5~s. The stand-in is step I5, and the dark
 mode is described in ADR-0001, section 5.2. The decision to replace the high-band elements and the network
@@ -1542,7 +1542,7 @@ microphones belong to the radiation work of the same milestone. The limiter is s
 \emph{The code and the life of a note} (Sections~\ref{sec:pno-code} and~\ref{sec:pno-life}). What the
 builder has to do for the parallel engine is in ADR-0003, section 9.2. The joint iteration over all
 contacts is ADR-0001's section 5.4, confirmed by Q11. The functions around the step, the hooks of the
-job and the observer are the work of step P3.3, merged as 224bb9d. The sentence of DESIGN.md behind the
+job and the observer are the work of step P3.3, merged as 41c9bad. The sentence of DESIGN.md behind the
 contact is ``there is no fixed pulse shape''. The contact times of the C4 with one string are in the row
 for T7 of M2's entry in PROGRESS.md, and the 1.85~ms with three strings in ADR-0002, section 9.6. The
 speed and the travel times of the wave, the energy of the hammer and the period of the beat are computed
@@ -1563,8 +1563,8 @@ benchmarks. None of them is built.
 
 \emph{The cost and the plugin's engine} (Sections~\ref{sec:pno-budget} and~\ref{sec:pno-stub}). The budgets are
 in DESIGN.md, under ``Performance budget and real-time rules'', as is the statement on the working set.
-The work on the cost of the dampers was merged as cb5d1b6 and fc9d172. The change to double precision was
-merged as 80610cb, whose entry has the factor 2.14; the entry of step P5a has the factor 1.56, with a
+The work on the cost of the dampers was merged as 38c6b5d and 1440b96. The change to double precision was
+merged as 2ef2ab9, whose entry has the factor 2.14; the entry of step P5a has the factor 1.56, with a
 range of 1.49 to 1.63 over the rounds, and the expected 1.7 is that of ADR-0003, section 3. The revision
 of the budgets after step A8 is part (c) of Q2, the two numbers per scenario are ADR-0003's section 8
 (its question 4, approved on 7 December 2026), and the budget as a target is open question 22 (6 December
@@ -1583,8 +1583,8 @@ ones section 1.3, the scope section 8, with the list of what is left to later mi
 answer differs from a proposal. The rules of 6 December 2026 are open question 22 of PROGRESS.md, which
 numbers the open questions of the project and records the answer to each; the change to double precision
 is open question 23. The steps are ordered in ADR-0002, section 8.4, and ADR-0003, section 9.1. The
-floating-point rules were merged as 9447829, and the branch of the milestone as pull request 8. At
-commit 328b571 the merged parts of the parallel engine are P5a and P5b, P1.1a, P3.1 to P3.3 with the
+floating-point rules were merged as 1a7c92d, and the branch of the milestone as pull request 8. At
+commit 0c03fb7 the merged parts of the parallel engine are P5a and P5b, P1.1a, P3.1 to P3.3 with the
 range kernels of P3.5, and P6.0 and P6.1, while P3.4 and P6.2 are in progress on branches of their own.
 
 The criterion of T9 is Q4, and its conditions and those of the piano's part of T19 are in ADR-0002,

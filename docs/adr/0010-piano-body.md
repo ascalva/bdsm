@@ -899,7 +899,7 @@ end is a spring. It loses nothing: a mode loses 2.5% of the energy that is not i
 ## Appendix B: the sentences that change
 
 Carried out on 24 December 2026, with your answers. L is the line in `docs/DESIGN.md` as it stood on 23 December, with
-the texts of ADR-0006 to 0008 and ADR-0012 in it (b0c9151).
+the texts of ADR-0006 to 0008 and ADR-0012 in it (b025b85).
 
 | Where | Today | New |
 | --- | --- | --- |

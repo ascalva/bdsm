@@ -608,7 +608,7 @@ to the gross work.
 \begin{howchecked}
 At milestone M1 the test T2 found a drift of $1.2\cdot10^{-14}$ over 10~s on a lossless network, made of a
 board as host, two Craig-Bampton strings and rigid and spring junctions, and a balance per step of
-$1.9\cdot10^{-15}$. When the audio path was changed to double precision (80610cb), T4 was run in double
+$1.9\cdot10^{-15}$. When the audio path was changed to double precision (2ef2ab9), T4 was run in double
 precision on 1000 scenes. The worst excess was $7.8\cdot10^{-6}$ of the bound and the balance per step
 $8.7\cdot10^{-14}$ on converged steps, and Newton's method did not fail in 17.5~million active contact
 steps. The tests of the cluster itself are in \file{tests/cpp/test_cluster.cpp} (``T2 lossless network
@@ -854,13 +854,13 @@ Measurement & Scene & Time per sample & Share of a core \\
 Milestone M1, single precision & 230 strings $\times$ 2 polarizations, at most 48 modes each, 14\,166
 modes in all, on 16 segments of a 300-mode board, every string awake, no contacts & 35.9~$\mu$s &
 172\% \\
-Contiguous layout (d423ea6), single precision & the same kind of scene & 15.43 / 15.88~$\mu$s & 74.1 /
+Contiguous layout (5dcf33b), single precision & the same kind of scene & 15.43 / 15.88~$\mu$s & 74.1 /
 76.2\% \\
 Before the change of precision, in single precision & the typical scene & 21.70 / 22.06~$\mu$s & 104 /
 106\% \\
-After the change (80610cb), in double precision & the typical scene & 45.77 / 47.22~$\mu$s & 220 /
+After the change (2ef2ab9), in double precision & the typical scene & 45.77 / 47.22~$\mu$s & 220 /
 227\% \\
-Kernels written for double precision (190be64) & the typical scene & 33.77 / 33.92~$\mu$s & 162 /
+Kernels written for double precision (7d93a24) & the typical scene & 33.77 / 33.92~$\mu$s & 162 /
 163\% \\
 Session of 19 December 2026, ten repetitions, double precision & the typical scene & 32.48 /
 32.59~$\mu$s & 156 / 156\% \\
@@ -1011,12 +1011,12 @@ when the plugin has also been tried in Ableton Live.
     \draw[->, black!50] (\a) -- (\b);
   \draw[->, black!50] (m5.south) -- ++(0,-0.2) -| (m6.north);
 \end{tikzpicture}
-\caption{The milestones and their state at commit 328b571: done (green), in progress (blue) and planned
+\caption{The milestones and their state at commit 0c03fb7: done (green), in progress (blue) and planned
 (orange). Table~\ref{tab:rd-milestones} gives the scope of each.}
 \label{fig:eng-milestones}
 \end{figure}
 
-At commit 328b571 most of the parts of this piano had been built, while the piano itself had not. The
+At commit 0c03fb7 most of the parts of this piano had been built, while the piano itself had not. The
 physics runs in three assemblies that were written for testing. The first is a single key on a lumped board,
 the key of milestone M2. The second is a single key on the two-axis bridge, with the high-band tail of the
 board and two virtual microphones. The third is a chord of up to 16 keys on one such bridge. The tests and
@@ -1068,7 +1068,7 @@ engine facade, on a stub (I1) & BDSM Piano on the real engine (A9); bore impedan
 calibration (M10) \\
 \bottomrule
 \end{tabularx}
-\caption{The state of the engine at commit 328b571. The labels in parentheses are the milestones, steps and
+\caption{The state of the engine at commit 0c03fb7. The labels in parentheses are the milestones, steps and
 decision records explained in Section~\ref{sec:rd-names}.}
 \label{tab:eng-state}
 \end{table}
@@ -1125,7 +1125,7 @@ Until 7 December 2026 the rule was single precision in the audio path. Its repla
 open question 23 in PROGRESS.md, on the precision of the audio path, and rests on a study kept in
 \file{artifacts/precision/precision-report.md}, which is not public. The older division of labor, with the
 solutions already in double precision, is described in ADR-0001, section 5.4, ``Precision''. The change was
-merged as 80610cb, and the kernels for double precision followed as step P5a, merged as 190be64. The
+merged as 2ef2ab9, and the kernels for double precision followed as step P5a, merged as 7d93a24. The
 typical scene is the benchmark \code{BM_DamperTypical/0}. The format of the mode tables was also settled on 7
 December 2026 and is in DESIGN.md, ``Formats''. No code reads or writes such tables yet.
 
@@ -1150,11 +1150,11 @@ the times of the prototype in its section 1.2. The table of budgets keeps its te
 question 22, on accuracy and real time.
 
 The map of Section~\ref{sec:eng-map} follows DESIGN.md, ``Repo layout'', and the license is stated in
-README.md. Milestones M0 to M2 were merged on 1 December 2026 as f66ec78 (PR~\#1). Of the steps named in
+README.md. Milestones M0 to M2 were merged on 1 December 2026 as 5c1006a (PR~\#1). Of the steps named in
 Table~\ref{tab:eng-state}, I1 to I8 and A1 to A9 are defined in ADR-0002, accepted on 5 December 2026, and
 P1 to P6 in ADR-0003, while the plan of P3, in \file{artifacts/m3/p3/}, defines its parts. The contiguous
 layout of the strings is described in ADR-0002, section 2. The explicit multiply-adds were a step of their
-own, merged as 9447829 on 5 December 2026. Steps P5a and P5b are the two halves of ADR-0003's step P5, the
+own, merged as 1a7c92d on 5 December 2026. Steps P5a and P5b are the two halves of ADR-0003's step P5, the
 SIMD layer. The code itself calls its stub, \code{StubPiano}, ``a routing check, not an instrument''. The
 research on drums and winds, and the order of the milestones, are the subject of open question 28.
 \end{notes}

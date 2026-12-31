@@ -3,7 +3,7 @@
 % Chapter 3: modes. The continuous mode, the physical state, the trapezoidal update, pole matching, the
 % energy balance, the port quantities, the anchors, the bank, the kernels and the SIMD layer, and the
 % floating-point care. Sources: ADR-0001 1-3, 5.1, 6, 8, 9; ADR-0002 2, 3, 5.3-5.7; ADR-0003 2, 6, 15.3;
-% ADR-0004 6.9; ADR-0005; DESIGN.md; docs/PROGRESS.md; the code and the tests at 328b571. The notes at
+% ADR-0004 6.9; ADR-0005; DESIGN.md; docs/PROGRESS.md; the code and the tests at 0c03fb7. The notes at
 % the end trace each section.
 
 Strike a bell, a drum or a stretched string, and the motion that follows looks complicated. It can
@@ -1985,7 +1985,7 @@ membrane. Later milestones apply the rule to their own banks.
 The sleep of banks (Section~\ref{sec:mod-sleep}) is in ADR-0001, section 8, as amended after the
 review of milestone M2, and the sleep of strings in ADR-0002, section 3, which is its step A4. The
 cost of stepping every string by itself is open question 10 of PROGRESS.md. The string layout that
-answered it is in ADR-0002, section 2, and was merged as d423ea6, and the benchmark in
+answered it is in ADR-0002, section 2, and was merged as 5dcf33b, and the benchmark in
 Section~\ref{sec:mod-layout} is \code{BM_PianoScaleCluster<float>/230/48}. The kernel blocks came
 with step P5b, the second half of the SIMD step of ADR-0003. They are in section 6.3 of that record,
 as amended on 13 December 2026, together with the measurements of the kernels.
@@ -2001,7 +2001,7 @@ that of the AVX2 backend is to be tuned in M11.
 The comparison between recompiled and rewritten kernels in Section~\ref{sec:mod-double} comes from
 the project's precision study, whose trial step was written with the NEON type \code{float64x2} and
 which ADR-0003 summarizes in sections 6.1 and 6.2. The kernels for double precision were step P5a,
-the first half of the SIMD step, merged as 190be64. The entry on this step in PROGRESS.md contains
+the first half of the SIMD step, merged as 7d93a24. The entry on this step in PROGRESS.md contains
 the times of the typical scene and those of Table~\ref{tab:mod-p5a}, while the factors of 3.3 to 3.8
 are from the entry on the switch to double precision.
 
@@ -2013,7 +2013,7 @@ equations are rounded differently (ADR-0003, section 2.1). The details are docum
 \file{mode_kernels.hpp} under ``Signs'' and ``Padding'', and in \file{string_layout.hpp} under
 ``Non-finite efforts''. The range form (Section~\ref{sec:mod-ranges}) answers item 4 of ADR-0003,
 section 15.3. Its kernels belong to step P3.5 of the parallel engine's plan and were merged as
-86f4814, and the phases of the cluster are to be built on them in the rest of that step, after P3.4.
+ccf96be, and the phases of the cluster are to be built on them in the rest of that step, after P3.4.
 The numbers of digests and of guarded kernels are in PROGRESS.md, in the entries on P5a, P5b and
 P3.5.
 

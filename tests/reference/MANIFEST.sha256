@@ -1,4 +1,4 @@
-# T21's frozen reference: copies of these files as of commit 17c2fcb958e871e144cd23355961d645b41094c9
+# T21's frozen reference: copies of these files as of commit e2878720ed08cca927ee70a90354f5ce22564963
 # Do not edit them. What for, and when to freeze again: scripts/freeze_reference.py.
 a2bc823d298d3cc37e040ca2b83017d7fa20cd1d97cb9fa930e0f3e07b768e2c  core/include/bdsm/assemblies/assembly_process.hpp
 a7a99c7ae38ddac18b78efa6520ba6c4fbf18413c9f638b42730e4899968326f  core/include/bdsm/assemblies/board_frame.hpp

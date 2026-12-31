@@ -12,7 +12,7 @@
   live board), ADR-0013, ADR-0014 and ADR-0016. Milestone 4's strings, microphones and air (ADR-0006 to ADR-0009)
   enter with what their own prototypes measured.
 - Evidence: `artifacts/adr0017/`, which is not in the repository. Its `INDEX.md` says which program makes which
-  number. The main program takes over the engine's whole piano (`main` f335858 with ADR-0016's patch) at any moment
+  number. The main program takes over the engine's whole piano (`main` 423079e with ADR-0016's patch) at any moment
   and carries on in the new form, so that the two can be compared sample by sample.
 - Numbers: 48 kHz, an M2 Pro. Times on one core were measured on a busy Mac, as the fastest of many short pieces.
   Times on several cores are computed from them by one rule (5.1). On the morning of 24 December a quiet quarter of

@@ -4957,7 +4957,7 @@ class Cluster {
       // symmetric to the bit). A zero column would add exactly zero (up to the sign of a zero
       // row), so a step whose solver efforts reach no host row costs no product, and one with a
       // struck key's string on the bridge only its rows' columns (ADR-0002 4.5). Not
-      // bit-identical to 9f54c5c, whose row loop clang vectorized for a host with 8 or more
+      // bit-identical to 8093e52, whose row loop clang vectorized for a host with 8 or more
       // ports (VF 2, interleave 4) as an in-order reduction with the products rounded
       // separately, where this form fuses each term: with nonzero ge, rows of delta differ in
       // the last bit (Cluster<double> shows it; in the float renders compared, the cast of the

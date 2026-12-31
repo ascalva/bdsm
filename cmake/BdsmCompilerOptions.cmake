@@ -35,7 +35,7 @@ add_library(bdsm_core_rules INTERFACE)
 if(MSVC)
   # /wd4577: cl warns C4577 ("'noexcept' used with no exception handling mode specified") on
   # a noexcept function compiled without C++ exception handling, and the core is noexcept
-  # throughout. With /EHs-c- given explicitly, MSVC 19.52 (windows-2025, at de55400) built
+  # throughout. With /EHs-c- given explicitly, MSVC 19.52 (windows-2025, at 49e0e8e) built
   # bdsm_core without it; the flag keeps /WX from failing the core on it, as in LLVM's
   # no-exception MSVC build. core/CMakeLists.txt removes CMake's default /EHsc from the
   # core's flags, so /EHs-c- no longer overrides it (D9025, twice per core file in that run).
@@ -56,7 +56,7 @@ endif()
 # Implicit contraction is not decided per source expression in practice. GCC contracts late
 # and across statements (its default, -ffp-contract=fast) and fused the free increment
 # -(c_q (q + h v) + delta v) as c_q (q + h v) in one kernel and as delta v in the other (so
-# 9aeee62 turned it off for GCC). Clang's -ffp-contract=on marks a * b + c in one expression as
+# 4c548e0 turned it off for GCC). Clang's -ffp-contract=on marks a * b + c in one expression as
 # llvm.fmuladd, which the optimizer may still split: the loop vectorizer turns an fmuladd
 # reduction into a vector product and an in-order sum, unfused, while the same statement stays
 # fused in a loop it does not vectorize. AppleClang 17 (macos-15) failed the layout's

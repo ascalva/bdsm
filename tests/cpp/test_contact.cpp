@@ -1774,7 +1774,7 @@ TEST_CASE("the contact solve's law evaluations per sample stay within their boun
 // Newton's one-live branch meets such a step itself: the branch's scalar solve misses and its
 // passive end meets the joint tolerance, 5 times in 0.1 s on Apple clang arm64 (piano D2). The
 // branch counts them converged; returning the passive end as a failure first, as before
-// 9a8c2cc, miscounts them. No toolchain of the four counts a failure here.
+// fce231f, miscounts them. No toolchain of the four counts a failure here.
 TEST_CASE("a lone contact's step is judged by the joint residual: fast releases on damped felt",
           "[contact]") {
   struct Scene {
@@ -2288,7 +2288,7 @@ TEST_CASE("T3 restrike: unison 1 at 22.05 kHz, a second strike during or just af
 // the warm-start gate misses (note 73; note 96 at 11.025 kHz, a rate bdsmcore takes: 7 failed steps
 // without) or one of its contacts is live alone in the joint solve (note 60 at 11.025 kHz: 1).
 // Bursts of 3-5 strikes all within 1 ms (gaps of 4-7 samples at 22.05 kHz; 88 notes, unison 1-3,
-// three MIDI patterns and 50 m/s): 467 of 10 560 runs failed at ee3eba7 (note 82, three 50 m/s
+// three MIDI patterns and 50 m/s): 467 of 10 560 runs failed at 6ef891d (note 82, three 50 m/s
 // strikes 7 samples apart: 3 failed steps, balance 0.10; note 100, five velocity-127 strikes
 // 5 samples apart: 1), none now.
 TEST_CASE("T3 restrike: three or more strikes within 1 ms, and fast throws", "[contact][T3]") {
@@ -2402,7 +2402,7 @@ TEST_CASE("T3 at the speed cap on damped felt: the joint step from the damping c
 //    iterations, 7 of them in the continuation of the missed solve. With kRetryIterations = 6,
 //    steps 15 and 17 failed (5384 N applied where the root is 5031 N; balance 0.043 and 0.061).
 //  - A unison-3 key on heavily damped felt (piano D0: note 34, 18.1 g, 1257 N at 1 mm, alpha 2.80,
-//    lambda 7.41 s/m, one velocity-127 strike), which 3e5bea5's clamp-boundary step made fail. At
+//    lambda 7.41 s/m, one velocity-127 strike), which e101a8e's clamp-boundary step made fail. At
 //    a release (step 56) the LU's rounding left one contact at 1.5e-16 N, clamped by its damping;
 //    the extension past the clamp boundary gave it a residual of 24 N, and its step, cut off at
 //    zero by the projection, moved the other two forces 1% past their roots, again and again until
@@ -2416,7 +2416,7 @@ TEST_CASE("T3 at the speed cap on damped felt: the joint step from the damping c
 //    evaluations ran out one short. The step is now cut by 4 after such a rise.
 //  - Note 27 at 22.05 kHz, unison 3, 2.5 g, 1821 N at 1 mm, alpha 1.58, lambda 6.51 s/m, MIDI
 //    velocities 88, 63 and 127 at samples 0, 34 and 85 (a spec of piano D0's fuzz that passed
-//    before 3e5bea5). At step 87 the gate leaves 4309, 2584 and 1561 N where every root is 2394 N,
+//    before e101a8e). At step 87 the gate leaves 4309, 2584 and 1561 N where every root is 2394 N,
 //    and the full steps raise the merit 1e5-fold: cut by 4 only after shortened steps, the Newton
 //    still halved each full step first and used up its evaluations with a residual of 1.5e-2 N
 //    left.

@@ -283,7 +283,7 @@ In a default run from the time when the audio path was in single precision, 995 
 precision ran; the other 5 had redundant rigid constraints and were rejected. None produced a non-finite
 value or violated the bound, and the largest excess was $2.2\cdot10^{-3}$ of the bound. In double
 precision 100 scenes reached at most $4.7\cdot10^{-8}$ of the bound, with a per-step balance of
-$6.6\cdot10^{-15}$. A full run on the reference machine at commit 328099d covered 9\,928 scenes in
+$6.6\cdot10^{-15}$. A full run on the reference machine at commit 8b088df covered 9\,928 scenes in
 double precision. The worst excess was $1.2\cdot10^{-2}$ of the bound and the worst per-step balance
 $6.9\cdot10^{-13}$, and the work absorbed by a contact never fell below $-6.0\cdot10^{-16}$ of the
 step's scale. Growth defects that were planted for a review, namely negative dampers and growing poles,
@@ -676,7 +676,7 @@ by a relaxed \code{fetch_add}.
 shown a defect. When \code{Cluster::energy()} was made to sum the strings before the banks, all 48 scene
 runs of the time differed, and \code{localize} named sample 2, \code{string_key0.fast.energy[0]},
 \dots5129 against \dots5128. A typical clean run is that of the change which set the oldest supported
-version of macOS, against its base eaa8e8e. It compared 558 tests common to both versions, in double and
+version of macOS, against its base 24668c0. It compared 558 tests common to both versions, in double and
 in single precision, and found no digest that differed, over $2\,045\,620\,445$ kernel passes in double
 precision. The 108 scene runs of each version covered $14\,675\,589\,760$ values, and there were 17
 renders, again without a difference.
@@ -1042,7 +1042,7 @@ is run. Table~\ref{tab:prv-ci} lists the jobs.
 \begin{table}[ht]
 \centering
 \small
-\caption{CI's jobs at 328b571 (\texttt{.github/workflows/ci.yml}).}
+\caption{CI's jobs at 0c03fb7 (\texttt{.github/workflows/ci.yml}).}
 \label{tab:prv-ci}
 \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}X@{}}
 \toprule
@@ -1405,7 +1405,7 @@ invariance on all of its scenes.
 
 \begin{notes}
 What this chapter says about the code and the tests refers to \code{main} at commit
-328b571~\cite{bdsm}. The measured numbers are taken from PROGRESS.md, in each case from the entry of
+0c03fb7~\cite{bdsm}. The measured numbers are taken from PROGRESS.md, in each case from the entry of
 the milestone or step to which they belong.
 
 The rule of Section~\ref{sec:prv-rule} opens the section ``Testing and acceptance criteria'' of
@@ -1446,9 +1446,9 @@ intermediates are compared, together with its negative control, is item 9 of sec
 
 That the serial step stays beside the job path as the reference of T21 is the answer to question 3 of
 the plan of P3 (18 December 2026). The frame of Leg~A, its scenes and Leg~B were built in P3.1, merged
-as aaa1f50 (PR~\#9), and the candidates and cases of Leg~A in P3.3, merged as 224bb9d (PR~\#19). The
+as 327e57c (PR~\#9), and the candidates and cases of Leg~A in P3.3, merged as 41c9bad (PR~\#19). The
 size of the largest record, the injected differences, the mutant of \code{Cluster::energy()} and the
-fold in \code{word()} (5fbeaf9) are from P3.1, and the counts of Leg~A on the job path from P3.3. The
+fold in \code{word()} (6305456) are from P3.1, and the counts of Leg~A on the job path from P3.3. The
 gaps named at the end of Section~\ref{sec:prv-lega} were found in the adversarial rounds of P3.3 and are
 listed in the header of \file{test_t21.cpp}. The digest of the double-precision outputs dates from the
 first of these rounds. The clean run of Leg~B is that of P6.0, the macOS deployment target.
@@ -1458,8 +1458,8 @@ steps that extend its scenes are A4, the sleep of strings, and A5, the piano bui
 the step is the \code{ReferenceCluster} of step P1.2. It is described in ADR-0003, section 7.3, as are
 the golden digests, which are to be committed at step A8.
 
-The mutants of Table~\ref{tab:prv-m-p32} belong to P3.2, merged as 90fec46 (PR~\#10), those of
-Table~\ref{tab:prv-m-p33} to P3.3, and those of Table~\ref{tab:prv-w} to P6.1, merged as a14b247
+The mutants of Table~\ref{tab:prv-m-p32} belong to P3.2, merged as 775d617 (PR~\#10), those of
+Table~\ref{tab:prv-m-p33} to P3.3, and those of Table~\ref{tab:prv-w} to P6.1, merged as ca97b8a
 (PR~\#20). The chain of a host row is defined in ADR-0003, section 2.2, and the trailing units in its
 section 4.9 and in \file{core/include/bdsm/rt/job.hpp}. The mutants that the three rounds of P3.3 planted
 for themselves are the series D, E and F of its entry. Those that survived with a real effect were D5 in
@@ -1469,24 +1469,24 @@ second and F1, F18a and F18c in the third. Their patches are kept with the evide
 
 The real-time rules of Section~\ref{sec:prv-sanitizers} are those of ADR-0003, sections 5.8 and 7.2, and
 its section 3.7 names the calls that RealtimeSanitizer does not intercept on macOS. The probe was built
-in step P1.1a, merged as 07938b4 (PR~\#3). That ThreadSanitizer does not model the pool's fences is
+in step P1.1a, merged as 83d7dd8 (PR~\#3). That ThreadSanitizer does not model the pool's fences is
 recorded in the entry of P6.1.
 
 Work has been done on short-lived branches since 19 December 2026. The division of the sanitizers job
 was decided on 21 December 2026 (open question 30) and merged as PR~\#21, whose first run was at
-997efb6. Of the runs on a single runner, that of 40 minutes was P3.1's and that of 79 minutes was the
-one on P6.1's pull request; the canceled run was that of \code{main} at a14b247, and the run of 89.5
+7d03b49. Of the runs on a single runner, that of 40 minutes was P3.1's and that of 79 minutes was the
+one on P6.1's pull request; the canceled run was that of \code{main} at ca97b8a, and the run of 89.5
 minutes was on PR~\#19, where the memory of the runner had also been exhausted twice.
 
-The baseline of Section~\ref{sec:prv-bench} was committed on 11 December 2026 (aa0e92b) and measured
-again on 19 December 2026 (2de9fec), although a comment in \file{ci.yml} still says that none is
+The baseline of Section~\ref{sec:prv-bench} was committed on 11 December 2026 (3fe3721) and measured
+again on 19 December 2026 (0e231d0), although a comment in \file{ci.yml} still says that none is
 committed. The protocol of the timings is in ADR-0003, section 7.5, and the benchmarks for the
 interleaved rounds are named in section 5.1 of P3's test plan, \file{artifacts/m3/p3/read-tests.md}. The
 first of the two examples is P6.0, the second P3.3, whose plan had asked for equal speed within the
 noise. The conditions of the sessions of record were amended on 20 December 2026 (open question 30).
 
 The documentation standard dates from 19 December 2026 (PR~\#11), and the first pass was merged as
-eaa8e8e (PR~\#14). The tiers of Section~\ref{sec:prv-tiers} have been the policy of the project since 8
+24668c0 (PR~\#14). The tiers of Section~\ref{sec:prv-tiers} have been the policy of the project since 8
 December 2026 and are restated in the plan of P3; the reviews described there are those of P3.3 and
 P6.1. Of the lessons in Section~\ref{sec:prv-lessons}, the first two are from the first CI run of P3.3,
 the third from the CI entries of P3.3 and P6.1, and the last from P3.1 and the first round of P3.3.

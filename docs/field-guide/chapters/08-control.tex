@@ -465,7 +465,7 @@ tables, the sample rate & nothing: a rate change rebuilds in \code{prepare()}; a
 parameters only \\
 \bottomrule
 \end{tabularx}
-\caption{The tiers of the parameters, and what of each exists at 328b571.}
+\caption{The tiers of the parameters, and what of each exists at 0c03fb7.}
 \label{tab:ctl-tiers}
 \end{table}
 
@@ -986,14 +986,14 @@ Energy monitor & \planned{} (M5) \\
 Second touch control (struck or pressed) & \research \\
 \bottomrule
 \end{tabularx}
-\caption{Dynamics, control and the engine: status at 328b571.}
+\caption{Dynamics, control and the engine: status at 0c03fb7.}
 \label{tab:ctl-status}
 \end{table}
 
 \begin{notes}
-The state described in this chapter is that of the repository at commit 328b571~\cite{bdsm}. Two
-milestones meet in it. M3, ``Piano v0'', built the control layer as its step I2 (merged as 8dba018) and
-the facade with the BDSM Piano plugin as its step I1 (cab701f), ahead of the piano itself. The single key
+The state described in this chapter is that of the repository at commit 0c03fb7~\cite{bdsm}. Two
+milestones meet in it. M3, ``Piano v0'', built the control layer as its step I2 (merged as 156928b) and
+the facade with the BDSM Piano plugin as its step I1 (3573033), ahead of the piano itself. The single key
 whose measurements are quoted comes from M2, ``Contact and first string''. What the chapter calls the
 next milestone is M4, ``Control''. Its definition in DESIGN.md comprises the tiers of the parameters,
 recomputation at control rate, the plan compiler and its exchange of plans, the modulation matrix, host
@@ -1015,9 +1015,9 @@ B4, B11 and B25 of ADR-0002, the release ramp is gap B11, with DESIGN.md's range
 pedal gap B12, the sostenuto gap B13, the rules of time gap B24, and the choice against the pre-roll gap
 B5. Until 6 December 2026 the sostenuto that catches only the dampers of keys down was the one rule of
 DESIGN.md; the text was then changed to the mechanical behavior, with the other as an option (commit
-0bbec57). The connection to the piano is a part of step A5. That the control layer and the facade treat
+2648af0). The connection to the piano is a part of step A5. That the control layer and the facade treat
 an offset beyond the block differently is noted in the facade's entry in PROGRESS.md. The defect of the
-short pre-roll was corrected in 479e06d, and the figures for the cost are in the control layer's entry.
+short pre-roll was corrected in fee8268, and the figures for the cost are in the control layer's entry.
 
 \emph{Parameters} (Section~\ref{sec:ctl-params}). The three tiers, the limit of 128 parameters, the
 statement that ``sample-accurate automation is not required'' and the modulation matrix are in
@@ -1030,7 +1030,7 @@ and MIDI go into the core's control queue''), and the timing rules are gap B24. 
 double precision was decided on 7 December 2026 as open question 23 of PROGRESS.md, and that the outputs
 join it on the same day as open question 25; the outputs change with steps A5, A7 and A9. The queue
 between threads is named in DESIGN.md's tree of the repository. The limiter is step I8, merged as
-adb5b74, and its entry in PROGRESS.md has the measurements. DESIGN.md had planned it for M5, and part (a)
+d8ad586, and its entry in PROGRESS.md has the measurements. DESIGN.md had planned it for M5, and part (a)
 of Q9 brought it forward into M3 so that chords at ff could not exceed 0~dBFS in Live. The energy
 monitor is still planned for M5.
 
