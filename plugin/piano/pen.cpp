@@ -80,7 +80,7 @@ float Pen::width(const juce::String& text, float points, Weight weight) {
 }
 
 /// Where there is no room between the points the number goes past the second one, the thing that is measured.
-void Pen::measure(Point from, Point to, const juce::String& number, juce::Colour c) const {
+void Pen::measure(Point from, Point to, const juce::String& number, juce::Colour c, float aside) const {
   const float far = from.getDistanceFrom(to);
   if (far < 0.5F) return;
   const bool stands = std::abs(to.y - from.y) > std::abs(to.x - from.x);
@@ -91,7 +91,7 @@ void Pen::measure(Point from, Point to, const juce::String& number, juce::Colour
   line(from - out, to + out, c);
   arrow(from, tight ? way : -way, c), arrow(to, tight ? -way : way, c);
 
-  Point middle = (from + to) * 0.5F;
+  Point middle = (from + to) * 0.5F + way * aside;
   if (far < wide + 20.0F) middle = to + way * (0.5F * wide + (tight ? 18.0F : 6.0F));
   const Area patch = Area(wide, 13.0F).withCentre(middle.translated(0.0F, -8.0F));
   const juce::Graphics::ScopedSaveState as_it_was(g_);

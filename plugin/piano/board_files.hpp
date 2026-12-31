@@ -19,16 +19,18 @@
 //                            level from it on either board, so it is always there. The one of the grand of
 //                            211 cm is built into the plug-in, or a file that the environment names; the
 //                            concert grand's lies in the folder
-//   the full board's         16 to 24 MB, every mode up to 16 kHz with its numbers for blocks of 32 samples
-//                            (ADR-0021). One file for each sample rate, in the folder
+//   the full board's         16 to 25 MB, every mode up to 16 kHz with its numbers for blocks of 32 samples
+//                            (ADR-0021). One file for each sample rate with the metal in the bass, and one
+//                            without it, in the folder
 //
-// So little is built in because each soundboard has a full table for 44.1 and one for 48 kHz, and a build
+// So little is built in because each soundboard has two full tables for 44.1 and two for 48 kHz, and a build
 // would carry them around for whoever never plays on them. A user puts them into a folder. The tools that
 // make them name them after the soundboard and the rate, "...-blocks-48k-....bdsmt", but the names are for
 // people: which is the right one the tables say themselves. A small board's has a place for each string of
-// its piano, and the two grands have not the same strings (GrandPiano::misfit); and its modes are the first
-// of its full one's (FullGrand::misfit). So the folder may hold the tables of several soundboards, and other
-// files too.
+// its piano, and the two grands have not the same strings (GrandPiano::misfit); its modes are the first of
+// its full one's (FullGrand::misfit); and a full one has the strings' third direction, and with it the metal,
+// or it has not (FullGrand::brings_metal). So the folder may hold the tables of several soundboards, and
+// other files too.
 //
 // Where a folder of files is, the first of these: a test's; the one that the environment names (an absolute
 // path); the one in the plug-in's own bundle, if there is one; the user's, beside the settings' file:
@@ -92,21 +94,23 @@ class BoardBytes {
   /// is one, and no full one any more. Maps every *.bdsmt there and reads its beginning, and a small board's
   /// to its end: some milliseconds.
   std::string find_live(const juce::File& folder, PianoModel model);
-  /// The full board's is there, for this sample rate.
-  [[nodiscard]] bool has_full(double rate_hz) const noexcept {
-    return full_ != nullptr && full_rate_hz_ == rate_hz;
+  /// The full board's is there, for this sample rate, and with the metal in the bass or without it.
+  [[nodiscard]] bool has_full(double rate_hz, bool metal) const noexcept {
+    return full_ != nullptr && full_rate_hz_ == rate_hz && metal_ == metal;
   }
-  /// The full board's for this sample rate from the files in `folder`: the first that belongs to live(). What
-  /// the log should hear if there is none: why, and then full() is empty; nothing if there is one. Maps every
-  /// *.bdsmt there and reads its beginning, and the right one to its end: some milliseconds.
-  std::string find_full(const juce::File& folder, double rate_hz);
+  /// The full board's for this sample rate, with the metal in the bass or without it, from the files in
+  /// `folder`: the first that belongs to live(). What the log should hear if there is none: why, and then
+  /// full() is empty; nothing if there is one. Maps every *.bdsmt there and reads its beginning, and the
+  /// right one to its end: some milliseconds.
+  std::string find_full(const juce::File& folder, double rate_hz, bool metal);
   /// Not on the full board.
-  void drop_full() noexcept { full_.reset(), full_rate_hz_ = 0.0; }
+  void drop_full() noexcept { full_.reset(), full_rate_hz_ = 0.0, metal_ = false; }
 
  private:
   std::shared_ptr<const std::vector<std::byte>> live_;  ///< null: none
   std::shared_ptr<const juce::MemoryMappedFile> full_;  ///< its file's pages; null: none
   double full_rate_hz_ = 0.0;                           ///< the sample rate that it is for [Hz]
+  bool metal_ = false;                                  ///< it brings the metal in the bass
 };
 
 }  // namespace bdsm::plugin::piano

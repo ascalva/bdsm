@@ -36,6 +36,10 @@
 //     version hint, and an Audio Unit's host needs the higher hint on what came later. 0 marks a reserved
 //     ID: the engine takes it, but no host parameter exists yet; exposed later, it gets the next version.
 //
+// An entry that comes later is missing from every project that was saved before. Mostly such a project then
+// gets the default, as a new one does. But where the default brings a sound that there was not, the old
+// project has to go on without it: so an entry may name another value for that case (`absent`).
+//
 // Why float here, in an engine that computes in double. The values are the hosts' own, and JUCE's parameters
 // are float; an instrument widens a value where it uses it.
 //
@@ -46,6 +50,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -92,6 +97,9 @@ struct ParamSpec {
   /// a front end saves it with the project like any other, doesn't offer it for automation, and prepares the
   /// instrument again when it has changed. Engine::set_param alone changes nothing that is heard.
   bool plan_time = false;
+  /// Its value in a project that says nothing of it, since it was saved before there was this entry; none:
+  /// `def`, as in a new project (when_absent()).
+  std::optional<float> absent = std::nullopt;
 };
 
 // ===========================================================================================================
@@ -100,6 +108,9 @@ struct ParamSpec {
 
 /// Whether an entry is a host parameter (and not only a reserved ID).
 [[nodiscard]] constexpr bool exposed(const ParamSpec& p) noexcept { return p.version > 0; }
+
+/// Its value in a project that says nothing of it (`absent`).
+[[nodiscard]] constexpr float when_absent(const ParamSpec& p) noexcept { return p.absent.value_or(p.def); }
 
 /// The value p takes for any float v: clamped to [min, max]; a toggle then 0 or 1, from 0.5 up 1; a choice
 /// rounded to the nearest index, halves up. NaN gives the default. A continuous value is not snapped to
@@ -151,10 +162,10 @@ namespace detail {
 
 /// Whether a table is sound: it fits (kMaxParams entries, kMaxHostParams exposed); every ID is unique and
 /// lowercase snake_case starting with a letter, every name is set and no version is below 0; every range is
-/// finite and ordered and holds its default; steps and skew centres are usable (a centre strictly inside the
-/// range), and only a continuous entry has them; toggles and choices have their fixed ranges, whole defaults
-/// and a label for every choice. Each built-in table is checked by a static_assert, so a bad one does not
-/// compile.
+/// finite and ordered and holds its default, and so the value for old projects; steps and skew centres are
+/// usable (a centre strictly inside the range), and only a continuous entry has them; toggles and choices
+/// have their fixed ranges, whole numbers for these two values and a label for every choice. Each built-in
+/// table is checked by a static_assert, so a bad one does not compile.
 [[nodiscard]] constexpr bool valid_table(std::span<const ParamSpec> table) noexcept {
   if (table.size() > static_cast<std::size_t>(kMaxParams)) return false;
   int exposed_count = 0;
@@ -164,12 +175,15 @@ namespace detail {
     if (exposed(p)) ++exposed_count;
     if (!detail::finite(p.min) || !detail::finite(p.max) || !detail::finite(p.def)) return false;
     if (!(p.min < p.max) || p.def < p.min || p.def > p.max) return false;
+    const float old = when_absent(p);
+    if (!detail::finite(old) || old < p.min || old > p.max) return false;
     if (!detail::finite(p.step) || p.step < 0.0F || !detail::finite(p.skew_centre)) return false;
     // A skew maps the slider's middle to the centre: at an end of the range no exponent does that.
     if (p.skew_centre != 0.0F && !(p.skew_centre > p.min && p.skew_centre < p.max)) return false;
     if (p.kind != ParamKind::continuous && (p.step != 0.0F || p.skew_centre != 0.0F)) return false;
-    // A toggle's or a choice's default must be one of its values: a whole number.
-    if (p.kind != ParamKind::continuous && p.def != static_cast<float>(static_cast<int>(p.def))) return false;
+    // A toggle's or a choice's default must be one of its values: a whole number. So must the old projects'.
+    for (const float x : {p.def, old})
+      if (p.kind != ParamKind::continuous && x != static_cast<float>(static_cast<int>(x))) return false;
     if (p.kind == ParamKind::toggle && (p.min != 0.0F || p.max != 1.0F)) return false;
     if (p.kind == ParamKind::choice &&
         (p.min != 0.0F || p.choices.empty() || p.max != static_cast<float>(p.choices.size() - 1))) {

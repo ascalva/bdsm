@@ -49,6 +49,11 @@
 //   piano                        which piano it is (PianoModel): the grand of 211 cm, or the concert grand of
 //                                274 cm. A choice of what is built, as the soundboard is: the front end
 //                                tells GrandPiano (use_piano()), with the files of that piano's board
+//   metal                        whether the strings on the full soundboard also pull along themselves, and
+//                                stretch when they are struck hard (ADR-0009): the metal in the bass. It is
+//                                in that board's table or not, so this is a choice of what is built, too;
+//                                on the two other boards it changes nothing. A new project has it, one from
+//                                before there was the choice has not (ParamSpec::absent)
 //
 // The reserved entries, version 0, hold IDs for parameters that change the strings and the board while they
 // sound: tension, stiffness, the unisons' detuning, where the hammer strikes, the board's wood and the
@@ -56,8 +61,8 @@
 // DESIGN.md), which will set their ranges and expose them with version 2. Until then the ranges are
 // placeholders and nothing uses the values.
 //
-// Two instruments take this table. The piano (grand_piano.hpp) applies every exposed entry; the two that say
-// what is built, soundboard and piano, by way of the front end. On the two computed boards
+// Two instruments take this table. The piano (grand_piano.hpp) applies every exposed entry; the three that
+// say what is built, soundboard, piano and metal, by way of the front end. On the two computed boards
 // high_band_level_db has nothing to move, because those have modes where the simplified one has the network.
 // On the full one damper_strength_scale and una_corda_felt_scale are heard once the piano is built again. The
 // microphones' entries have only something to move where there are movable microphones. The stub
@@ -118,6 +123,7 @@ enum : int {
   mic_b2_trim_ms,           ///< -
   mic_b2_mute,              ///< -
   piano,                    ///< a PianoModel: which piano it is
+  metal,                    ///< whether the full board's strings have the metal in the bass
   count                     ///< how many there are
 };
 /// The entries that each microphone has, in this order from mic_a1_level_db on, microphone after microphone.
@@ -241,6 +247,9 @@ inline constexpr std::array<ParamSpec, param::count> kParams{{
   // Version 4: the second piano.
   {.id = "piano", .name = "Piano", .unit = "", .kind = ParamKind::choice,
    .min = 0.0F, .max = 1.0F, .def = 0.0F, .version = 4, .choices = kPianos, .plan_time = true},
+  // Version 5: the metal in the bass. A project from before it goes on without.
+  {.id = "metal", .name = "Metal in the Bass", .unit = "", .kind = ParamKind::toggle,
+   .min = 0.0F, .max = 1.0F, .def = 1.0F, .version = 5, .plan_time = true, .absent = 0.0F},
 }};
 // clang-format on
 

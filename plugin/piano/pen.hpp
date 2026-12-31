@@ -70,8 +70,9 @@ class Pen {
   /// How wide such words are [px].
   [[nodiscard]] static float width(const juce::String& text, float points = kSmallest,
                                    Weight weight = Weight::regular);
-  /// A measure from one point to another on one level or one above the other, with `number` (the overview).
-  void measure(Point from, Point to, const juce::String& number, juce::Colour c) const;
+  /// A measure from one point to another on one level or one above the other, with `number` (the overview):
+  /// over its middle, or so many pixels `aside`, toward the second point.
+  void measure(Point from, Point to, const juce::String& number, juce::Colour c, float aside = 0.0F) const;
 
  private:
   juce::Graphics& g_;          ///< where it draws

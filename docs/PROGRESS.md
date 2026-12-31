@@ -192,6 +192,46 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### A switch for the metal in the bass (ADR-0009, question 10) — PR #168
+
+BDSM Piano's window has a switch for the metal in the bass, beside the choice of the soundboard, and the host's list ends with the parameter `Metal in the
+Bass`. PR #166 brought the metal into the core, where nothing used it yet. You said yes to it on 30 December, on by default.
+
+**What it does.** On the soundboard *Full, live* every string then also pulls along itself, and one that is struck hard stretches in its swing. In the bass that
+is the metal of a hard blow; higher up a hard note begins a little sharp. With the switch off the piano is the one of before to the last bit. On the two other
+soundboards the switch is grey. A bounce has what is played, in the same form (ADR-0009, 4.6). The exact form is in no render yet.
+
+**Which files.** A full soundboard's table gives the strings' ends three directions, or only two, and then there is no metal. So the choice of the metal is a choice
+of the table, and the plug-in finds the right one by what the file says of itself. The microphones' files need patterns for the third direction. The new pair has
+them (1.4 GB for the smaller grand, 2.5 for the other) and serves both ways: without the metal, ten seconds of a dense piece and of twenty keys with the pedal
+halfway gave the same bits with the old pair and the new one, on both grands. Where a file is missing the full board plays without the metal, and the window says
+why. A change of the switch builds the piano anew, as a change of the soundboard does: one to three seconds of silence.
+
+**Old projects.** A project of builds 1 to 4 names no such parameter. It opens with the metal off, though a new one has it on. For that a parameter can say what a
+project has that does not name it (`ParamSpec::absent`). Seventeen projects of the four builds, played by build 4 and by this one, are the same on all ten
+outputs, bit for bit.
+
+**On both grands.** The times are in ADR-0009, 4.6. A whole minute of the dense piece with buffers of 128 samples had none late on either piano after the first
+second, the longest at 43 % of its time on the 211 and 51 on the 274. Two things do not fit with the metal, for which the switch is there: all 88 keys at once, on
+both; and on the 274 twenty keys at full force with the pedal halfway at 128 samples, where 5 of 14,250 buffers came late, at 256 none. The plug-in keeps 275 MB
+with the metal and 222 without on the 211, 314 and 251 on the 274.
+
+**Loudness.** The plug-in's highest peak before the limiter with the output at 0 dB, ten seconds of each piece, without and with the metal: the dense piece -3.4 and
+-1.9 dB on the 211, +0.4 and -0.7 on the 274; the twenty keys -0.7 and -1.1, +0.2 and -1.1. The mean changes by 0.2 dB at the most.
+
+**Energy.** Ten seconds with 348 wild blows and a minute with 373 hard ones on A0 to C2, on both grands with the metal, 210,000 blocks in all: none ends with more
+than it began with, blows apart. The ledgers took 0.06 and 0.25 % of what the blows had brought on the 211, 0.04 and 0.10 % on the 274.
+
+**Tests** (this Mac). The plug-in's 143 cases pass, seven of them new; ten faults planted in the new code are found, each by a case. The core's suite: 1,888 cases,
+six skip themselves and one failed, "full grand: the metal in the bass". It holds the instrument against the same parts put together by hand, and by hand they never
+slept: a string without a pass looks at its stretch in one block of eight, counted while the piano is awake, so the two were apart by -78 dB. By hand it sleeps now,
+too, and the case passes. pytest: 1,748 pass, 5 skip themselves. GCC 16 with the optimizer has nothing against the 111 sources but three known places that only a Mac
+compiles.
+
+**A test of the pool** that failed on GitHub's Mac in PR #166 is mended here, "no pause in common, and all instances' workers sleep for a moment". A machine that
+stands still for more than a tenth of a second costs the workers their class. In the plug-in `poll()` gives it back; the test never called it and waited 30 s in
+vain. With the host's thread stopped eight times a run the old test failed in 29 of 40 runs, the mended one in none of 60.
+
 ### The metal in the bass, live (ADR-0009, section 4.6) — PR #166
 
 A string that swings far is stretched by its own swing, and the pull inside it rises and falls with it. In the bass that makes the metal of a hard blow, from C3

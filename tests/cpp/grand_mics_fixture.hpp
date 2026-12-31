@@ -39,6 +39,8 @@
 #include "bdsm/output/mic_filters.hpp"
 #include "bdsm/output/mic_placer.hpp"
 #include "bdsm/output/mic_plan.hpp"
+#include "bdsm/output/mic_points.hpp"
+#include "bdsm/output/mic_pulls.hpp"
 #include "bdsm/rt/arena.hpp"
 #include "bdsm/tables/mode_table.hpp"
 
@@ -64,6 +66,8 @@ using bdsm::output::MicFilters;
 using bdsm::output::MicHeard;
 using bdsm::output::MicPlacer;
 using bdsm::output::MicPlan;
+using bdsm::output::MicPoints;
+using bdsm::output::MicPulls;
 using bdsm::output::Vec3;
 using bdsmtest::MicBytes;
 using bdsmtest::block_pool::guard;
@@ -95,6 +99,11 @@ constexpr std::size_t at(int i) { return static_cast<std::size_t>(i); }
 /// Those for the board that most cases play on.
 inline const MicBytes& files() {
   static const MicBytes made(board());
+  return made;
+}
+/// The same, which also know what the strings pull along themselves.
+inline const MicBytes& files_with_three() {
+  static const MicBytes made(board(), false, true);
   return made;
 }
 
@@ -142,22 +151,31 @@ struct CaseHeardAt {
 };
 
 /// The microphones without GrandMicrophones: their tables, the rule for the travel times, and the overview's
-/// formulas. Who the filters are, and who feeds them, is for whoever plays the piano.
+/// formulas. Who the filters are, and who feeds them, is for whoever plays the piano. `three`: with the files
+/// that know the pulls along the strings, and with these.
 class MicsByHand {
  public:
   /// The tables' files opened, and everything ready to make them.
-  MicsByHand(const MicRig& rig, const Desk& desk) : rig_(rig), desk_(desk) {
-    REQUIRE((of_board_.open(files().board) == Status::ok && of_air_.open(files().air) == Status::ok));
+  MicsByHand(const MicRig& rig, const Desk& desk, bool three = false)
+      : rig_(rig), desk_(desk), pulls_(three ? MicPulls::three : MicPulls::two) {
+    const MicBytes& its = three ? files_with_three() : files();
+    REQUIRE((of_board_.open(its.board) == Status::ok && of_air_.open(its.air) == Status::ok));
     MicPlan::Spec cut;
-    cut.sample_rate = kFs, cut.patterns = MicBuilder::patterns(of_board_);
+    cut.sample_rate = kFs, cut.patterns = MicBuilder::patterns(of_board_, pulls_);
     room(MicPlan::required_bytes(cut), [&](bdsm::Arena& a) { return plan_.init(a, cut); });
-    room(MicBuilder::required_bytes(of_board_, of_air_, plan_),
-         [&](bdsm::Arena& a) { return builder_.init(a, of_board_, of_air_, plan_); });
+    room(MicBuilder::required_bytes(of_board_, of_air_, plan_, pulls_),
+         [&](bdsm::Arena& a) { return builder_.init(a, of_board_, of_air_, plan_, pulls_); });
   }
-  /// What the filters have to be, but for the way from the strings to the bridges' points.
-  [[nodiscard]] MicFilters::Spec filters() const {
+  /// What the filters have to be, but for the way from the strings to the bridges' points; for three
+  /// directions the file says that too, and `points` keeps it.
+  [[nodiscard]] MicFilters::Spec filters() {
     MicFilters::Spec spec;
     spec.plan = &plan_, spec.pattern = files().weight, spec.run = files().run;
+    if (pulls_ == MicPulls::three) {
+      room(MicPoints::required_bytes(of_board_, pulls_),
+           [&](bdsm::Arena& a) { return points_.init(a, of_board_, pulls_); });
+      points_.describe(spec);
+    }
     spec.mics = kMics, spec.tables = kMics + 1, spec.most_delay = kMost, spec.most_block = 64;
     return spec;
   }
@@ -247,10 +265,12 @@ class MicsByHand {
 
   MicRig rig_;
   Desk desk_;
+  MicPulls pulls_;  ///< of two directions, or of three
   bdsm::ModeTable of_board_, of_air_;
   std::vector<std::unique_ptr<bdsm::HeapArena>> memory_;
   MicPlan plan_;
   MicBuilder builder_;
+  MicPoints points_;
   MicPlacer placer_;
   std::array<MicHeard, kMics> heard_{};
   std::array<double, kMics> way_{}, moved_{};

@@ -57,6 +57,7 @@
 #include "bdsm/assemblies/full_player.hpp"
 #include "bdsm/assemblies/live_board.hpp"
 #include "bdsm/assemblies/loop_microphones.hpp"
+#include "bdsm/assemblies/loop_sources.hpp"
 #include "bdsm/assemblies/piano_spec.hpp"
 #include "bdsm/assemblies/piano_strings.hpp"
 #include "bdsm/config.hpp"
@@ -99,6 +100,7 @@ using bdsmtest::grand_change::meantone;
 using bdsmtest::grand_change::part;
 using bdsmtest::grand_full::full_board;
 using bdsmtest::grand_full::full_board_for;
+using bdsmtest::grand_full::metal_board;
 using bdsmtest::grand_full::of_one_board;
 using bdsmtest::grand_live::Alone;
 using bdsmtest::grand_live::g_described;
@@ -114,19 +116,22 @@ std::unique_ptr<GrandPiano> on_full(const MicRig& rig = usual_rig(), GrandPiano:
   return with_microphones(rig, files(), its_spec, tuning, now, nullptr, full_board());
 }
 
-/// The same piano without a facade, its four microphones set up by hand.
+/// The same piano without a facade, its four microphones set up by hand. `metal`: with the metal in the bass.
 class ByHand : public MicsByHand {
  public:
-  ByHand(const MicRig& rig, const Desk& desk) : MicsByHand(rig, desk), small_(board()) {
+  ByHand(const MicRig& rig, const Desk& desk, bool metal = false)
+      : MicsByHand(rig, desk, metal), small_(board()) {
     // 1. The board; and the strings, tuned as the small live board pulls them.
     const bdsm::PianoSpec& spec = small_.spec;
-    REQUIRE((file_.open(full_board()) == Status::ok && table_.open(file_) == Status::ok));
+    REQUIRE(
+        (file_.open(metal ? metal_board() : full_board()) == Status::ok && table_.open(file_) == Status::ok));
     room(bdsm::LoopBoard::required_bytes(table_), [&](bdsm::Arena& a) { return board_.init(a, table_); });
     bdsm::HeapArena of_strings(bdsm::PianoStringTable::required_bytes(spec));
     bdsm::PianoStringTable strings;
     REQUIRE(bdsm::make_piano_strings(spec, of_strings, strings) == Status::ok);
     // 2. The filters. A row of the loop is a string's end up and down, or across; it pushes the points that
-    //    the string of the same name reads on the small board.
+    //    the string of the same name reads on the small board. With the metal there are rows along the
+    //    strings too, and the microphones' own file has the points for all three.
     const int S = table_.counts().strings;
     std::vector<int> point;
     std::vector<double> weight;
@@ -136,7 +141,9 @@ class ByHand : public MicsByHand {
       for (std::size_t k = 0; k < 4; ++k) point.push_back(reads.at[k]), weight.push_back(reads.weight[k]);
     }
     MicFilters::Spec cut = filters();
-    cut.inputs = 2 * S, cut.points = small_.live.points(), cut.point = point, cut.point_weight = weight;
+    if (!metal)
+      cut.inputs = 2 * S, cut.points = small_.live.points(), cut.point = point, cut.point_weight = weight;
+    REQUIRE(cut.inputs == board_.rows().count());
     room(bdsm::LoopMicrophones::required_bytes(cut, Player::kKept),
          [&](bdsm::Arena& a) { return ears_.init(a, cut, Player::kKept); });
     set_up(ears_.filters(), [&] { ears_.settle(); });
@@ -150,6 +157,11 @@ class ByHand : public MicsByHand {
     bdsm::FullPlayerPlan plan;
     plan.piano.piano = &spec, plan.piano.table = &strings, plan.piano.mics = places;
     plan.piano.case_spare = bdsm::CaseAhead::kUsualSpare;
+    plan.piano.along = plan.piano.metal = metal;
+    // It sleeps when the instrument does. With the metal the sound depends on that, at -78 dB: a string
+    // without a pass looks at its stretch in one block of eight, and they are counted only while the piano is
+    // awake.
+    plan.piano.silent_j = bdsm::LoopSources::silent_energy(spec, table_, spec.output_gain);
     REQUIRE(player_.init(plan, board_, ears_) == Status::ok);
     REQUIRE(player_.delay() == 0);
   }
@@ -266,6 +278,61 @@ TEST_CASE("full grand: the ears' half and the desk's half agree", "[grand_piano]
   CHECK((grand->on_full_board() && !grand->on_live_board() && grand->piano() == nullptr));
   desk.give(*grand);
   CHECK(apart(render(*grand), ref) < 1e-6 * most);
+}
+
+/// Hard blows on all four keys, twice, with the pedal, so that the strings stretch. Not so hard that the
+/// limiter has to work.
+std::vector<Timed> blows() {
+  std::vector<Timed> score{cc(0, 64, 127)};
+  for (const int round : {0, 1})
+    for (std::size_t k = 0; k < kNotes.size(); ++k)
+      score.push_back(note_on(40 + 2400 * round + 300 * static_cast<int>(k), kNotes[k], 108));
+  return score;
+}
+
+/// As long as performance(), but this score.
+Stereo render_of(GrandPiano& grand, const std::vector<Timed>& score) {
+  const Stereo side{std::vector<float>(kPerformance), std::vector<float>(kPerformance)};
+  const auto nothing = [](int /*n*/) {};
+  return play(grand, score, side, [] { return 256; }, nothing, nothing);
+}
+
+// Claim: a table whose strings' ends have three directions gives the piano the metal in the bass: its strings
+// pull along themselves as well, stretch when they are struck hard, and the microphones hear it, whose files
+// have to know of it. The sound is that of the parts put together by hand, for hard blows and soft ones, and
+// it is another one than without the metal. Method: ByHand with the metal, as above; then the same piano
+// without it, whose microphones' files know of it all the same: bit for bit as with files that do not. The
+// microphones are 12 dB softer here, so that the limiter stays out of it: with the metal hard blows are loud,
+// and made-up microphones are not equally loud everywhere (std::normal_distribution draws other numbers in
+// each standard library): the loudest sample was 0.61 with LLVM's and 1.30 with GCC's.
+TEST_CASE("full grand: the metal in the bass", "[grand_piano][full]") {
+  CHECK((FullGrand::brings_metal(metal_board()) && !FullGrand::brings_metal(full_board())));
+  CHECK_FALSE(FullGrand::brings_metal(board()));
+  CHECK_FALSE(FullGrand::brings_metal({}));
+  Desk desk;
+  for (double& level : desk.level_db) level -= 12.0;
+  const auto on = [&desk](const std::vector<std::byte>& full, const bdsmtest::MicBytes& its_files) {
+    std::unique_ptr<GrandPiano> grand =
+        with_microphones(usual_rig(), its_files, &few_keys, nullptr, nullptr, nullptr, full);
+    desk.give(*grand);
+    return grand;
+  };
+  for (const std::vector<Timed>& score : {performance(), blows()}) {
+    const Stereo ref = ByHand(usual_rig(), desk, true).play(score, kPerformance);
+    const double most = loudest(ref);
+    CAPTURE(most);
+    REQUIRE((most > 1e-3 && most < 0.8));
+    const std::unique_ptr<GrandPiano> grand = on(metal_board(), files_with_three());
+    REQUIRE((grand->on_full_board() && grand->has_metal() && grand->full_piano()->has_metal()));
+    const Stereo metal = render_of(*grand, score);
+    CHECK(apart(metal, ref) < 1e-6 * loudest(ref));
+
+    const std::unique_ptr<GrandPiano> without = on(full_board(), files_with_three());
+    REQUIRE((without->on_full_board() && !without->has_metal()));
+    const Stereo plain = render_of(*without, score);
+    check_same(plain, render_of(*on(full_board(), files()), score));
+    CHECK(apart(metal, plain) > 1e-3 * loudest(ref));
+  }
 }
 
 // Claim: a prepare() keeps the piano and its microphones, and a settle() after it makes what a project has
@@ -822,6 +889,8 @@ TEST_CASE("full grand: refusals", "[grand_piano][full]") {
   const std::vector<std::byte> three_keys = full_board_for(std::array{24, 36, 60});
   grand.use_full_board(three_keys);
   CHECK(grand.prepare(kFs, 512) == Status::invalid_argument);
+  grand.use_full_board(metal_board());  // whose metal these microphones' files do not know
+  CHECK((grand.prepare(kFs, 512) == Status::invalid_argument && !grand.has_metal()));
 
   std::array<float, 480> l{}, r{};
   const auto sounds = [&](double rate) {

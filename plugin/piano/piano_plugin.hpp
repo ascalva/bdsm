@@ -45,6 +45,13 @@
 //   full, live              full                  simplified        full if there is a table for the rate,
 //                                                                   else live
 //
+// The metal in the bass (ADR-0009). The full board comes with it or without, and the parameter `metal` is the
+// project's choice: whether its strings also pull along themselves and stretch when they are struck hard. A
+// new project has it. One that was saved before there was the choice has not, and sounds as it did. It is in
+// one of the full board's tables and not in the other, and the microphones' files need patterns for it. Where
+// one of these is missing the full board plays without the metal. A bounce plays what is played, with it or
+// without. On the two other boards nothing asks for the parameter, and the window's switch is grey.
+//
 // Where a table is missing or the engine refuses it, the live board plays for the full one, and the
 // simplified one for the live one. The full board also needs the microphones' files, since nothing else hears
 // it. The concert grand cannot be had on a computed board without its own live one, from which it has its
@@ -228,8 +235,9 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   /// built in, and on the others the first one costs less if it is. Then choose_piano(), whose strings the
   /// project's tuning is for, and choose_board().
   std::string choose_plan() override;
-  /// The piano in the tuning of its tables, if the engine refused another one; the live board for the full
-  /// one; the live one without movable microphones; the simplified board.
+  /// The piano in the tuning of its tables, if the engine refused another one; the full board without the
+  /// metal in the bass; the live board for the full one; the live one without movable microphones; the
+  /// simplified board.
   std::string choose_simpler_plan() override;
   /// The microphones' helpers leave, and what was heard and seen is no longer. A piano that is kept sleeps
   /// from its reset on: nobody asks it to stay awake any more.
@@ -260,11 +268,20 @@ class GrandProcessor final : public Processor<bdsm::engine::GrandPiano> {
   /// The parameter `piano`, turned into the engine's piano and, for a computed board of the concert grand,
   /// its live board's table; or the smaller piano, and no_piano_ says why. The other piano's files go.
   void choose_piano();
-  /// The parameter `soundboard`, turned into tables for the engine or none, and the microphones' files for
-  /// them (the overview, "What plays"). They are read when they are first asked for and kept until the
-  /// simplified board or the other piano plays, the full board's until another one or another sample rate
-  /// does; what is missing is looked for anew at every prepare. What the log should hear of it.
+  /// The parameters `soundboard` and `metal`, turned into tables for the engine or none, and the microphones'
+  /// files for them (the overview, "What plays"). They are read when they are first asked for and kept until
+  /// the simplified board or the other piano plays, the full board's until another one, another sample rate
+  /// or another choice of the metal does; what is missing is looked for anew at every prepare. What the log
+  /// should hear of it.
   std::string choose_board();
+  /// Its part for the microphones' files: a pair, and with `metal` one that knows of it if there is one. Why
+  /// there is none; empty: there is.
+  std::string choose_mics(bool metal);
+  /// Its part for the full board's table, for microphones that are there: with the metal in the bass if that
+  /// is wanted and can be had (`no_metal`: why not), else without. Why there is none; empty: there is.
+  std::string choose_full(bool metal, std::string& no_metal);
+  /// This table of the full board, or none, is the piano's from now on.
+  void take_full(BoardBytes with);
   /// The engine is told of the simplified board, and nothing of a computed one is kept.
   void use_no_files();
   /// The project's tuning to the engine that is about to be prepared, as far as its strings can have it. What

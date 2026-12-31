@@ -14,7 +14,7 @@
 //            piano_plugin.hpp (what the processor does with all that); ADR-0007 6.
 //
 //   +-1-----------2-----------3-----------4-----------5-----------6-----------7-----------8-+
-//   | BDSM PIANO [sheet 1][2][3] [blueprint][paper] [piano v]  soundboard [v]  output ------ |
+//   | BDSM PIANO [sheet 1][2][3] [blueprint][paper] [piano v]  soundboard [v] [x] metal out --- |
 //   A what plays now, or what is missing          [more of the room]   MICROPHONES           A
 //   | elevation               | section                                PAIR A  [x] linked    |
 //   |                         |                                        AL  kind, place, X Y Z |
@@ -164,10 +164,12 @@ class PianoEditor final : public juce::AudioProcessorEditor, private juce::Timer
   std::array<juce::TextButton, 2> styles_;                         ///< in Style's
   juce::ComboBox piano_;                                           ///< which piano
   juce::ComboBox board_;                                           ///< the soundboard
+  juce::ToggleButton metal_{"metal"};                              ///< the metal in the bass, on the full one
   juce::Slider output_;                                            ///< the output's level
   juce::Label plays_;                                              ///< what plays now
   std::unique_ptr<juce::ComboBoxParameterAttachment> piano_link_;  ///< to the host's parameters
   std::unique_ptr<juce::ComboBoxParameterAttachment> board_link_;  ///< -
+  std::unique_ptr<juce::ButtonParameterAttachment> metal_link_;    ///< -
   std::unique_ptr<juce::SliderParameterAttachment> output_link_;   ///< -
 
   MicView view_;                                                         ///< the three views
