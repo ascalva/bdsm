@@ -1190,6 +1190,12 @@ class BlockKey {
     if constexpr (Audit) held_after_[at(B - 1)] += stored() - held;
   }
 
+  /// Between two blocks: the strike point of the string under felt c is `by` [m] farther in direction t than
+  /// the key's own steps have brought it. The felt's compression follows; no force changes.
+  void shift(int c, int t, double by) noexcept BDSM_NONBLOCKING {
+    felt_[at(c)].d = fmadd(felt_[at(c)].share[at(t)], by, felt_[at(c)].d);
+  }
+
   // ---------------------------------------------------------------------------------------------------------
   // Out: the hammer is caught
   // ---------------------------------------------------------------------------------------------------------

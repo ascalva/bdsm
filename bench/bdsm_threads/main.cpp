@@ -77,11 +77,12 @@
 //
 // "full": full_piano.hpp's piano in the same plays, on the one group of threads that --strings names, with
 // four microphones. --table gives it the real board's table for blocks; without one the board is made up.
-// --asks says which strings are asked in a block (loop_strings.hpp, "Who is asked"): "struck", as it is
-// played, or "all". --along says what goes on along the strings: "none", or "rods": they hold the bridges
-// that way, too. Its time is the caller's: it leaves a block when the sound is there that the host wants now,
-// while the others finish what is heard later, and a block that they do not finish in time makes the next one
-// longer. A play may be any performance here: a name that ends with ".mid" is a file in --midi's folder.
+// --asks says which strings are asked in a block, and when (loop_strings.hpp, "Who is asked"): "ahead", as it
+// is played, "struck" or "all". --along says what goes on along the strings: "none"; "rods": they hold the
+// bridges that way, too; "metal": and loud ones are stretched. Its time is the caller's: it leaves a block
+// when the sound is there that the host wants now, while the others finish what is heard later, and a block
+// that they do not finish in time makes the next one longer. A play may be any performance here: a name that
+// ends with ".mid" is a file in --midi's folder.
 //
 // --buffers names the host's buffers for "full", each by its samples: "128,64,1+127". A sum is a buffer that
 // the host cuts, with a call for each part, as hosts do that let a parameter change between two calls; it has
@@ -164,9 +165,9 @@ struct Settings {
   std::vector<int> beside{0, 1, 2, 3, 4};     ///< board's and live's: workers of the second pool
   std::vector<int> strings{1, 4};             ///< live's and full's: the threads that share a sample
   std::vector<std::string> plays{"rest", "ring", "chord", "ten"};  ///< live's and full's
-  std::string table;            ///< full's: the board's table for blocks, a file; empty: made up
-  std::string asks = "struck";  ///< full's: which strings are asked, struck or all
-  std::string along = "none";   ///< full's: what goes on along the strings, none or rods
+  std::string table;           ///< full's: the board's table for blocks, a file; empty: made up
+  std::string asks = "ahead";  ///< full's: which strings are asked: ahead, struck or all
+  std::string along = "none";  ///< full's: what goes on along the strings, none, rods or metal
   /// full's: the buffers of the host's sound card
   std::vector<HostBuffer> buffers{{std::to_string(kBlock), {kBlock}, kBlock}};
   /// full's: how long the piano stays awake when it has fallen silent [s]
@@ -1038,7 +1039,8 @@ bool live(const Settings& s, int ahead) {
 /// "full" (the file comment). False where the piano or a play was not built or a run was refused.
 bool full(const Settings& s) {
   using Asks = bdsm::LoopStrings::Asks;
-  FullPianoLoad piano(s.table, s.asks == "struck" ? Asks::struck : Asks::all, s.along == "rods");
+  const Asks asks = s.asks == "ahead" ? Asks::ahead : s.asks == "struck" ? Asks::struck : Asks::all;
+  FullPianoLoad piano(s.table, asks, s.along != "none", s.along == "metal");
   if (!piano.ready()) {
     std::fprintf(stderr, "bdsm_threads: the full piano did not build\n");
     return false;
@@ -1168,8 +1170,8 @@ void usage() {
       "                  [--cost-scenes NAME,...] [--cost-jobs N] [--seed N] [--float] [--json FILE]\n"
       "                  [--midi FOLDER] [--beside 0,1,...] [--visits 3,6] [--ahead 1,2]\n"
       "                  [--strings 1,4] [--plays rest,ring,chord,ten] [--table FILE]\n"
-      "                  [--asks struck|all] [--buffers 128,64,1+127,...] [--linger SECONDS|forever]\n"
-      "                  [--patience SECONDS] [--along none|rods]\n"
+      "                  [--asks ahead|struck|all] [--buffers 128,64,1+127,...] [--linger SECONDS|forever]\n"
+      "                  [--patience SECONDS] [--along none|rods|metal]\n"
       "participants 0: the serial step. A load is a scene of T21's library, <scene>:idle,\n"
       "top_chord_ff_8, key_beside_key, or the piano: piano:rest, :ring, :chord, :pedal, :all, and with\n"
       "T19's MIDI files in FOLDER :typical, :dense (piano_whole: for its board in one piece,\n"
@@ -1286,10 +1288,10 @@ bool parse(int argc, char** argv, Settings& s) {
     } else if (a == "--table") {
       s.table = v;
     } else if (a == "--asks") {
-      if (v != "all" && v != "struck") return false;
+      if (v != "all" && v != "struck" && v != "ahead") return false;
       s.asks = v;
     } else if (a == "--along") {
-      if (v != "none" && v != "rods") return false;
+      if (v != "none" && v != "rods" && v != "metal") return false;
       s.along = v;
     } else if (a == "--buffers") {
       s.buffers.clear();
