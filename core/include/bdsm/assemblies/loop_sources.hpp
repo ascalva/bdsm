@@ -41,6 +41,12 @@
 // Steinway B has 114 of them so instead of 236. Their partials along go to kAlongTopHz: so far the points
 // on the bridges tell the strings' ends apart in this direction.
 //
+// Their stretch. If the piano is to have it as well (`metal`), each string up to kMetalToNote is given the
+// numbers of its own stretch: how hard its steel resists it, E A - T0, its tension and its length. In the
+// bass it makes the metal of the tone. At the top it makes a hard blow begin too sharp: C7 by 12 cents after
+// 15 ms and by 9 after 30, at 6 m/s. Whether a string is so loud that it matters is found while the piano
+// plays (loud_key.hpp).
+//
 // Plan time only. A piano's strings take some 10 MB here, which nobody needs once LoopStrings is built.
 //
 // Not here: the case that a hammer falls back on (case_ahead.hpp); how fast it is thrown (the control
@@ -69,6 +75,7 @@ class LoopSources {
   /// The highest key each of whose strings is a string along itself, B2. Above it a key's strings are one.
   static constexpr int kEachToNote = 47;
   static constexpr double kAlongTopHz = 9000.0;  ///< the strings' partials along lie below [Hz]
+  static constexpr int kMetalToNote = 108;       ///< the highest key whose strings can be stretched: all
 
   /// Nothing until init().
   LoopSources() noexcept = default;
@@ -90,13 +97,13 @@ class LoopSources {
   /// Arena bytes that init() takes (exactly) for a piano that it does not refuse.
   [[nodiscard]] static std::size_t required_bytes(const PianoSpec& piano, const PianoStringTable& table,
                                                   bool along = false) noexcept;
-  /// Builds every string of `piano` from `table`, and with `along` the strings along themselves from their
-  /// physics (the overview). invalid_argument for a piano that invalid_field() names something in, for one
-  /// without keys, and for a string whose row is none; what configure_piano_string or
-  /// configure_string_along says of a string that cannot be built; out_of_memory. After each there are no
-  /// keys.
-  Status init(Arena& arena, const PianoSpec& piano, const PianoStringTable& table,
-              bool along = false) noexcept;
+  /// Builds every string of `piano` from `table`, with `along` the strings along themselves from their
+  /// physics, and with `metal` the numbers of their stretch (the overview). invalid_argument for a piano
+  /// that invalid_field() names something in, for one without keys, for a string whose row is none, and for
+  /// `metal` without `along`; what configure_piano_string or configure_string_along says of a string that
+  /// cannot be built; out_of_memory. After each there are no keys.
+  Status init(Arena& arena, const PianoSpec& piano, const PianoStringTable& table, bool along = false,
+              bool metal = false) noexcept;
 
   /// The keys that the piano has, from the bass on; none before init().
   [[nodiscard]] std::span<const LoopKeySource> keys() const noexcept { return keys_; }

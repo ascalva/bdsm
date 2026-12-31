@@ -66,7 +66,7 @@
 // modes hear only what the references leave, g = e - references, and they are counted from where the
 // references alone would hold them. What these do to the points is known without any modes: a place under
 // steady forces, and a speed that swings under swinging ones, by one matrix each. If nothing changes, g is 0,
-// and nothing moves.
+// and nothing moves. So the references are in a already: "if nothing pulls" means nothing beyond them.
 //
 // What strings and rows know of the place and the speed is a sum over all d so far. The modes know it too,
 // and after a block the two differ by the errors of the block. So the row is led back: a jump of the speed
@@ -220,8 +220,12 @@ class BlockBoard {
   /// this block. dr must stay until kAgain or kFinish is through. One thread.
   void more_pull(const int* rows, int n, const double* dr) noexcept BDSM_NONBLOCKING;
 
-  /// After kFar: the changes of the rows' speeds if nothing pulls, a [row][sample] [m/s].
+  /// After kFar: the changes of the rows' speeds if nothing pulls but the references, a [row][sample] [m/s].
   [[nodiscard]] const double* free_moves() const noexcept BDSM_NONBLOCKING { return a_.data(); }
+  /// After kFar: the block's references, each row's steady force [N],
+  [[nodiscard]] const double* steady() const noexcept BDSM_NONBLOCKING { return steady_.data(); }
+  /// and by how much more it has in the even samples and less in the odd ones [N].
+  [[nodiscard]] const double* swinging() const noexcept BDSM_NONBLOCKING { return swinging_.data(); }
   /// After kFar: the rows' speeds at the block's start [m/s].
   [[nodiscard]] const double* speeds() const noexcept BDSM_NONBLOCKING { return speed_.data(); }
   /// After kFar: how far the rows have moved, at the block's start: T times the sum of their mean speeds [m].

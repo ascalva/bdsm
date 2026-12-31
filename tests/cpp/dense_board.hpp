@@ -19,7 +19,9 @@
 //
 // for all rows at once: (1 + Y0 z(0)) d = a - Y0 R. Here a is by how much the rows' speeds change in this
 // sample if nothing pulls any more, after all forces of the samples before; the contract's a, of a block in
-// which nothing pulls at all, is had from a run of its own.
+// which nothing pulls but the references, is had from a run of its own. This board could do without
+// references. It has them, the means that the played board takes, so that whoever reads a and forgets what it
+// takes for granted is found out here.
 //
 // That costs rows^2 a sample, so it is for some dozen rows and modes. Every closing of a block starts from
 // the state that the block began with, so the loop can be closed as often as one likes; the last closing's
@@ -58,7 +60,7 @@ class DenseBoard {
   DenseBoard(bdsm::ModalBank<double>& host, bdsm::LoopRows rows)
       : host_(host), rows_(rows), n_(rows.count()), r_(static_cast<std::size_t>(n_)) {
     for (auto* x : {&a_, &d_, &e_, &more_}) x->assign(rows_.numbers(), 0.0);
-    for (auto* x : {&force_, &pull_, &next_}) x->assign(r_, 0.0);
+    for (auto* x : {&force_, &pull_, &next_, &steady_, &swinging_}) x->assign(r_, 0.0);
     place_.resize(static_cast<std::size_t>(host.modes()));
     speed_.resize(place_.size());
     for (Loop& loop : loop_) loop.z.assign(rows_.numbers(), 0.0);
@@ -121,10 +123,20 @@ class DenseBoard {
     } else if (step == Step::far) {
       keep();
       for (double& x : more_) x = 0.0;
-      // The rows by themselves: a block without any force.
+      // The references: what the rows were pulled with in the block that is over, in the mean of its even
+      // samples and of its odd ones.
+      for (int i = 0; i < n_; ++i) {
+        double even = 0.0, odd = 0.0;
+        for (int m = 0; m < bdsm::kLoopBlock; m += 2) even += e_[at(i, m)], odd += e_[at(i, m + 1)];
+        steady_[static_cast<std::size_t>(i)] = (even + odd) / bdsm::kLoopBlock;
+        swinging_[static_cast<std::size_t>(i)] = (even - odd) / bdsm::kLoopBlock;
+      }
+      // The rows by themselves: a block under these alone.
       for (int m = 0; m < bdsm::kLoopBlock; ++m) {
+        for (std::size_t i = 0; i < r_; ++i)
+          force_[i] = steady_[i] + (m % 2 == 0 ? swinging_[i] : -swinging_[i]);
         host_.free_pass(nullptr);
-        host_.apply(nullptr);
+        host_.apply(force_.data());
         for (int i = 0; i < n_; ++i) a_[at(i, m)] = host_.flow_end(i) - host_.flow_now(i);
       }
       put_back();
@@ -132,6 +144,10 @@ class DenseBoard {
   }
   /// a, [row][32].
   [[nodiscard]] const double* free_moves() const noexcept { return a_.data(); }
+  /// s: its steady part [row],
+  [[nodiscard]] const double* steady() const noexcept { return steady_.data(); }
+  /// and the one that swings from sample to sample.
+  [[nodiscard]] const double* swinging() const noexcept { return swinging_.data(); }
   /// d, [row][32].
   [[nodiscard]] const double* moves() const noexcept { return d_.data(); }
   /// e, [row][32].
@@ -144,6 +160,7 @@ class DenseBoard {
   /// At rest.
   void clear() noexcept {
     host_.clear();
+    for (double& x : e_) x = 0.0;
     keep();
   }
 
@@ -209,6 +226,7 @@ class DenseBoard {
   bdsm::LoopDampers use_ = bdsm::LoopDampers::down;  ///< the one in use
   const double* pulls_ = nullptr;                    ///< r
   std::vector<double> a_, d_, e_, more_;             ///< [row][32]: the letters, and dr
+  std::vector<double> steady_, swinging_;            ///< [row]: s
   std::vector<double> place_, speed_;                ///< [mode]: the state that the block began with
   mutable std::vector<double> force_, pull_, next_;  ///< [row]: of one sample
 };
