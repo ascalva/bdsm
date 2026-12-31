@@ -118,16 +118,16 @@ sample rate of 48~kHz.
 As an example we take the entry on step P3.3, by which the cluster acquired its division of the work by host
 rows. It first lists the commits, grouped by the part of the work to which they belong, with a line on the
 purpose of each. A section on bit identity follows, in which every row of a table describes one check. A row
-tells us, for example, that the commit 8cb1ff7 was compared with f53a70a, and that this took 21 minutes. The
+tells us, for example, that the commit fb5c595 was compared with 3ed4992, and that this took 21 minutes. The
 558 tests common to both gave the same bits, in double and in single precision, and so did 108 runs of
 scenes and 17 renders. Next come the checks of the real-time rules and a table of the defects that were
-planted in order to test the tests. The results of the test suites are given for a named commit. At 9294cfc,
+planted in order to test the tests. The results of the test suites are given for a named commit. At a11671d,
 all 649 tests of the C++ suite passed in 124~s, and of the Python suite 636 passed and 2 were skipped. The
 outcome of every CI job that was run locally is listed as well.
 
 The benchmarks follow. They are marked as a report only, since the machine was not quiet, and they compare
 the engine before and after every commit that changed the code of the cluster's step. For one such commit,
-9256e23, the shortest times changed by factors between 0.989 and 1.023. A single benchmark went beyond the
+4c3ebbd, the shortest times changed by factors between 0.989 and 1.023. A single benchmark went beyond the
 noise, becoming 2.1 to 2.5\% slower in every round of four sessions, though later sessions did not all agree
 (Section~\ref{sec:exa-costs}). The entry closes with the rounds of review, the runs of CI and the questions
 that remained open.
@@ -182,7 +182,7 @@ A test recomputes these quantities from the measured time and requires them to a
 
 \paragraph{The baseline.} The numbers of record for the whole suite are kept in a file of the repository,
 \file{bench/baseline.json}. It contains 215 benchmarks in double precision, taken on 19 December 2026 with
-the code of commit 1872d14, in a session that we describe below. The name of the computer and the path of
+the code of commit d237f93, in a session that we describe below. The name of the computer and the path of
 the program have been removed from it. It records that the one-minute load was 3.48 at the start. The
 previous baseline dated from the time before the SIMD layer, and compared with it the typical scene takes
 0.711 of the time.
@@ -438,7 +438,7 @@ elsewhere in the project.
   \item At which commit was it obtained? A number describes the code that produced it.
   \item On which machine was it obtained, and under what load? The numbers of the progress log are those of
         the M2 Pro unless an entry says otherwise, and those of CI are a runner's.
-  \item In which precision? The default build has computed in double precision since commit 80610cb. Before
+  \item In which precision? The default build has computed in double precision since commit 2ef2ab9. Before
         that its numbers are in single precision, whereas the energy audits were run in double precision
         from the start.
   \item Was it measured, derived, estimated or modeled? The decision records label their estimates, and
@@ -450,13 +450,13 @@ elsewhere in the project.
 \end{enumerate}
 
 Let us apply them to the 32.48~$\mu$s that Table~\ref{tab:eng-cost} gives for the typical scene. The code
-was that of commit 1872d14. The machine was the M2 Pro at a one-minute load of about 5, and the build was in
+was that of commit d237f93. The machine was the M2 Pro at a one-minute load of about 5, and the build was in
 double precision. The number was measured, as the shortest of ten repetitions, and since the median is
 32.59~$\mu$s the repetitions did not scatter much. It is not exact, and another session would give a
 slightly different value. The scene, finally, contains the strings of the piano, their dampers and a board
 of 300 modes, all of them awake, but no hammers, no sub-stepped keys, no delay network and no microphones.
 The number can therefore be compared with the 33.77~$\mu$s that were measured on the same scene for the
-commit 190be64. It is not the cost of a whole piano, which has these parts as well.
+commit 7d93a24. It is not the cost of a whole piano, which has these parts as well.
 
 % ===================================================================================================
 \section{Summary}
@@ -474,13 +474,13 @@ an estimate or a placeholder holds only until a measurement replaces it.
 
 \begin{notes}
 The measurement of 35.9~$\mu$s is in the entry on milestone M1 in PROGRESS.md. The change to double precision
-was decided on 7 December 2026 (open question 23, on the precision of the audio path) and merged as 80610cb.
-The baseline of 11 December 2026 was committed as aa0e92b. In Table~\ref{tab:num-kinds}, the quotation on a
+was decided on 7 December 2026 (open question 23, on the precision of the audio path) and merged as 2ef2ab9.
+The baseline of 11 December 2026 was committed as 3fe3721. In Table~\ref{tab:num-kinds}, the quotation on a
 masking model is from open question 23, and the remark on placeholders, ``literature-scale guesses until
 M10'', from open question 13.
 
 The form of an entry in PROGRESS.md and the rule on benchmarks in commit messages are laid down in
-CLAUDE.md. Step P3.3 was merged as 224bb9d (PR~\#19). The row described in the text is in the entry's
+CLAUDE.md. Step P3.3 was merged as 41c9bad (PR~\#19). The row described in the text is in the entry's
 section on Level~0. The benchmarks of the entry are labeled ``report-only, the machine not quiet'', and the
 one that became slower is \code{BM_PianoScaleTwoAxisWired/230/48/1}.
 
@@ -510,7 +510,7 @@ reference is to be the class \code{ReferenceCluster} of step P1.2. The golden re
 DESIGN.md.
 
 The durations of the job with AddressSanitizer are from the entry ``CI: the ASan job on two runners'' in
-PROGRESS.md. It was divided with PR~\#21, and the first run after that was at commit 997efb6. A comment in the
+PROGRESS.md. It was divided with PR~\#21, and the first run after that was at commit 7d03b49. A comment in the
 job \code{bench} of the workflow still says that no baseline has been committed. It is out of date, but the
 behavior that it describes is not, since on a hosted runner the job only reports.
 

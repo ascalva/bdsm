@@ -138,7 +138,7 @@ struct ObserverProbe {
 
 /// Whether this tree's process() of the assembly A (BridgeKey<T>, KeyChord<T> or StringKey<T>)
 /// takes an observer, and so hands it each sample's outputs in double: P3.3 on (KeyChord's from
-/// 3626c20, StringKey's from da97baa, BridgeKey's from 178a588); false on an older tree, Leg B's
+/// c0388a5, StringKey's from b29b590, BridgeKey's from 0f00a98); false on an older tree, Leg B's
 /// base. The requires-expression is false where the call does not compile, so this compiles on both
 /// trees. It decides process_call()'s form, and whether a scene shows Parts::observed: Leg B's scene
 /// digest hashes the observed doubles only where they exist (scene_digest.cpp), and digests.py

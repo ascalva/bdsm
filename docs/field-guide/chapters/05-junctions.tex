@@ -2374,13 +2374,13 @@ A lagged cross-cluster term for weak couplings & \planned & DESIGN.md (kit air) 
 $\log x$ or semismooth joint Newton; energy quadratization & \research & ADR-0001 9.23; DESIGN.md \\
 \bottomrule
 \end{tabularx}
-\caption{Status of the mechanisms of this chapter on 21 December 2026 (\texttt{main} at 328b571). The
+\caption{Status of the mechanisms of this chapter on 21 December 2026 (\texttt{main} at 0c03fb7). The
 last column names the milestone, step or document from which each comes.}
 \label{tab:jun-status}
 \end{table}
 
 \begin{notes}
-The chapter describes the code of \code{main} at commit 328b571, of 21 December 2026
+The chapter describes the code of \code{main} at commit 0c03fb7, of 21 December 2026
 \cite{bdsm}. Its main sources are ADR-0001, on the numerical core, sections 1 and 3 to 10, and
 ADR-0002, on the piano assembly, sections 3.6, 3.7 and 4.3 with questions 3 and 11, together with
 the code in \file{core/include/bdsm/junctions/} and \file{core/include/bdsm/assemblies/dampers.hpp}. The
@@ -2403,7 +2403,7 @@ residual of the free flows'', with $K = -C^{\mathsf T}A^{-1}$, and defines the c
 Section~\ref{sec:jun-solve-steps} the elimination of the strings follows section 3.4 of ADR-0001 and
 the effective admittance section 3.5. The numbers of tests T2 and T5 are from the entry for M1 in
 PROGRESS.md. The benchmarks in double precision are from \file{bench/baseline.json} of 19 December
-2026, and those in single precision from the entry for M2, at commit 328099d.
+2026, and those in single precision from the entry for M2, at commit 8b088df.
 
 \emph{Hammer and law.} The hammer as a bank is in ADR-0001, section 5.1, its geometry and the dark
 mode in 5.2, and the comparison of admittances, for the test key of milestone M2, in 5.4. The masses
@@ -2437,7 +2437,7 @@ ADR-0001, section 5.4, and in its questions 18, 20 and 23. The ADR writes $S$ fo
 $\mathcal{E}$, which is renamed here to keep it apart from the junction matrix $S$. The development
 is recorded in PROGRESS.md under ``M2 review: four adversarial rounds and fixes''. In these rounds
 reviewers tried to break the code, and others then ran each fix again. The code after rounds 2, 3
-and 4 is that of commits ee3eba7, e0d0d72 and 328099d. The 815\,808 runs in
+and 4 is that of commits 6ef891d, 82f7c3d and 8b088df. The 815\,808 runs in
 Section~\ref{sec:jun-joint-algorithm} belong to the fourth round and the 79\,200 runs to its
 verification. The time of the eight walls is from the benchmarks of M2, the 24 and 42 periods are
 from question 23, and the bound with sub-stepped keys is in ADR-0002, section 6.10. A joint Newton
@@ -2458,8 +2458,8 @@ gap B11, and the general form of the loss element the gap B15. The value that de
 dashpot takes part came out of the fourth review round of step A3. The estimate of four
 multiply-adds per mode is from question 3 of ADR-0002 and rests on the count $4 + 4P$ for $P$ ports
 in ADR-0001, section 2.4. In Table~\ref{tab:jun-damper-cost} the first two rows are from the merge
-of step A3 (1c1b5e9), the third from its follow-up, merged as cb5d1b6 and, after a cleanup, as
-fc9d172, the fourth from the change to double precision (80610cb), and the last from steps P5a and
+of step A3 (58d0e01), the third from its follow-up, merged as 38c6b5d and, after a cleanup, as
+1440b96, the fourth from the change to double precision (2ef2ab9), and the last from steps P5a and
 P5b of ADR-0003. The cleanup removed the loss per mode from the benchmark, where it had been run for
 comparison only.
 
@@ -2476,9 +2476,9 @@ $c_\text{cap}$ and also records how the bound was tested against defects. T4's t
 Newton solves was question 19, the generator and the bound of its scenes question 22, and the
 precision of the solver question 2. The typical error of T3 is from the entry for M2. The run of
 1\,000 scenes in single precision is in the entry for M1, as of the end of the review of M2, and the
-full run under ``CI status'', a local run at commit 328099d. The error of the balance in single
+full run under ``CI status'', a local run at commit 8b088df. The error of the balance in single
 precision was measured for the open question 23 of PROGRESS.md, which led to the decision of 7
-December 2026 to compute the whole audio path in double precision, merged as 80610cb. That glibc's
+December 2026 to compute the whole audio path in double precision, merged as 2ef2ab9. That glibc's
 \code{fmin} depends on the order of two zeros was found in the first CI run of pull request 19.
 
 \emph{Choices.} The 23 questions of Section~\ref{sec:jun-decisions} are in section 9 of ADR-0001,

@@ -178,7 +178,7 @@ jobs:
       # One test per core, not the test preset's eight, here and in the other jobs that run the suite. A test's
       # TIMEOUT counts wall-clock time, and tests that share a core each take so much longer: with eight at once
       # on the four cores of a slow runner, the live set's two runs over T21's library met their 20 minutes
-      # under RealtimeSanitizer (main at 9c98563, 2026-12-24), where they had taken 10 to 13 on others.
+      # under RealtimeSanitizer (main at 2b38de2, 2026-12-24), where they had taken 10 to 13 on others.
       - name: Test
         run: ctest --preset ${{ matrix.preset }} -j "$(getconf _NPROCESSORS_ONLN)"
       # The real-time pool's workers under SCHED_FIFO (the P6 plan's P6.2 and question 8(b), a CI privilege
@@ -244,7 +244,7 @@ jobs:
     # - Each shard runs one test per vCPU (`-j $(nproc)`), not the test preset's eight, so its longest
     #   tests do not share a vCPU. (T4's double fuzz with per-step balance, for long the longest, took 22 to 46
     #   minutes by itself, so it stands in the list as four tests, a quarter of its scenes each.)
-    # - Why four. In one job main's run at a14b247 was cancelled at 90 minutes with 555 of 613 tests
+    # - Why four. In one job main's run at ca97b8a was cancelled at 90 minutes with 555 of 613 tests
     #   done. In two, P3.5's (PR #29, 854 tests) took 71 and 58 minutes. In three (876 tests, P3.6's run
     #   51208480461) they took 30, 57 and 35. With 1,000 tests, on 2026-12-24, the first of three took 77 minutes
     #   on main and was cancelled at 90 for PR #53: runners differ by half in their speed, and its tests are 150

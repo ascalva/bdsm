@@ -1947,12 +1947,12 @@ Tension modulation of piano strings & \planned & DESIGN.md, M4 \\
 \bottomrule
 \end{tabularx}
 \caption{The mechanisms of this chapter at the commit of \texttt{main} that this guide describes,
-328b571.}
+0c03fb7.}
 \label{tab:str-status}
 \end{table}
 
 \begin{notes}
-The code described in this chapter is that of \texttt{main} at commit 328b571~\cite{bdsm}. The
+The code described in this chapter is that of \texttt{main} at commit 0c03fb7~\cite{bdsm}. The
 string model, its loss law, the limits on the partials and the counts of strings and modes are in
 DESIGN.md, under ``Strings'', and the counts were made exact in ADR-0002, section~1.1. The cap of 96
 modes in the bass was settled as gap~B1 in section~8.3 of the same record. The tests T1 to T6, with
@@ -2011,17 +2011,17 @@ section~4.2. The compensated weights are its question Q9, approved on 7 December
 hammer's port is question Q5 of ADR-0005, treated in its section~4.2.
 
 The common store of Section~\ref{sec:str-layout} is described in ADR-0002, section~2. It answers open
-question~10 of PROGRESS.md, was decided on 1 December 2026 and was merged as d423ea6 on 5 December 2026.
+question~10 of PROGRESS.md, was decided on 1 December 2026 and was merged as 5dcf33b on 5 December 2026.
 The benchmark is \code{BM_PianoScaleCluster} with the arguments \code{230/48}, and the figures in double
 precision are from \file{bench/baseline.json}; double precision became the default on 7 December 2026.
 The arrangement in blocks and the padding are in ADR-0003, section~6.3. When the store was merged, the
 fused pass served strings with one or two ports only, and so ADR-0002 describes it in section~2 and in
-question Q3. It was extended to three ports in 8bdf4f3, as part of the work on the cost of the dampers.
+question Q3. It was extended to three ports in 8c8d987, as part of the work on the cost of the dampers.
 What happens to the signs of zeros is explained in \file{string_layout.hpp}, under ``Zero signs''. The
 arrangement with one string per lane is in ADR-0003, section~6.4, and was approved on 7 December 2026.
 The accuracy gate that such a change must pass belongs to step P1 of the parallel engine's plan and is
 still to be built. The range form answers item~4 of ADR-0003, section~15.3. It was question~4(e) of the
-plan for step P3, and its kernels were merged as 86f4814 (PR~\#18) after three adversarial rounds. Their
+plan for step P3, and its kernels were merged as ccf96be (PR~\#18) after three adversarial rounds. Their
 use in the cluster is step P3.5, which follows P3.4. The counts of the tests are in the entry on P3.5 in
 PROGRESS.md.
 
@@ -2040,7 +2040,7 @@ section~4.7, and the tests are listed in ADR-0002, section~9.1.
 Sub-stepping (Section~\ref{sec:str-substep}) is section~6 of ADR-0002. That keys with an under-resolved
 contact should run at a higher rate was decided on 1 December 2026. Because this changes the port
 contract of ADR-0001, section~1, an amendment to it was written (section~6.10) and approved on 5
-December 2026 as question Q12. The mechanism was built as step A6 and merged as 5e552aa on 11 December
+December 2026 as question Q12. The mechanism was built as step A6 and merged as 8ebbf03 on 11 December
 2026. The errors at 48~kHz and the lengths of the contacts are in section~6.1, the scheme in
 section~6.2, its energy balance in section~6.3, the hybrid relation in section~6.4, the iteration in
 section~6.5, the idle path in section~6.6, the selection in section~6.7, the cost of a piano at 96~kHz
@@ -2056,8 +2056,8 @@ run, decision~4 leaves the better prediction for later, decision~5 is the additi
 first found able to close at the last one, decision~6 leaves the final tolerance to the full piano,
 which is step A5, and decision~7 concerns the fused idle pass, which is to wait for the accuracy gate of
 step P1. The trial of this pass was made with the work on the coupled map, and the pass with which it
-was compared has been made faster since (38ca162). The tolerance of 1~dB is question Q8 of 5 December
-2026. The selection table was last generated on 7 December 2026 (3db8953), after 7 of its 352 rows had
+was compared has been made faster since (c8ecb8a). The tolerance of 1~dB is question Q8 of 5 December
+2026. The selection table was last generated on 7 December 2026 (485c9ab), after 7 of its 352 rows had
 been found to be out of date by 0.010 to 0.031~dB, and the statistics of the keys with $K = 2$ are in
 the overview of \file{core/include/bdsm/junctions/substep.hpp}. The number of keys that the design had
 expected, 24, is in section~6.7. The defects found in the review and in the rounds that followed it, and
@@ -2074,8 +2074,8 @@ over the threads is in ADR-0003, section~4.6, and the units for it are step P3.4
 on 21 December 2026. The return of the hammer on sub-stepped keys is question Q13 of ADR-0002.
 
 The steps called A1 to A9 are those of ADR-0002, section~8.4, in which milestone M3 is divided. Of those
-that occur in this chapter, A1, the two-axis bridge, was merged as e06a798 on 5 December 2026, A2, the
-updates of the host block, as c133816 and A3, the dampers, as 1c1b5e9, both on the following day. The
+that occur in this chapter, A1, the two-axis bridge, was merged as 69bd0ba on 5 December 2026, A2, the
+updates of the host block, as b0da368 and A3, the dampers, as 58d0e01, both on the following day. The
 parallel engine is the subject of ADR-0003, whose steps are called P1 to P6. Its section~2.1 defines
 Level~0 and Level~1.
 \end{notes}

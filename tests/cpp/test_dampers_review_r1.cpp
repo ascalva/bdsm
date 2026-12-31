@@ -455,7 +455,7 @@ TEST_CASE("Dampers review: hook-then-value staging with more than 32 staged stri
   CHECK(r.strs[5]->str.dashpot() == c_full);
 }
 
-// Hidden ([.]): documents a robustness gap, fails at fd40de0. A Cluster::prepare() between a
+// Hidden ([.]): documents a robustness gap, fails at f286600. A Cluster::prepare() between a
 // DamperDriver's staging and the tick (a re-prepare, or the recovery after a failed host update,
 // which leaves the cluster unprepared) clears the staged hooks; the driver has already taken the
 // new engagement, so the next frames, equal to it, stage nothing and the string keeps its old c

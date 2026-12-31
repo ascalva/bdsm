@@ -71,7 +71,7 @@
 //                      moved. One of a hammer that moves gets its own entry in the contact solver's matrix
 //                      then and there; here every hammer rests, and none does
 //
-// Why two entries are called Compat. The file also compiles in the tree before the service (commit e9d7c69,
+// Why two entries are called Compat. The file also compiles in the tree before the service (commit 8d416f5,
 // 2026-12-05), where host_update.hpp does not exist. BM_HostUpdateCompat and BM_PedalLiftCompat use only
 // update_string_impedances(), a call that both trees have, so the same two entries time before and after. (In
 // that tree bdsm::sample_t is float unless the build defines BDSM_DOUBLE=1: compare builds of one type.) The

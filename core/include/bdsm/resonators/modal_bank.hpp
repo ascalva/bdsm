@@ -2042,7 +2042,7 @@ class ModalBank {
   }
 
   /// dv += y0 (w_a e_a) per port with a nonzero effort, port by port, unfused. Nothing calls it, and
-  /// nothing has since it came in with the first milestones, M0 to M2 (commit f66ec78): the generic
+  /// nothing has since it came in with the first milestones, M0 to M2 (commit 5c1006a): the generic
   /// path folds the efforts in blocks (add_efforts_blocked), the fused kernels in their own pass.
   void add_efforts(const double* e) noexcept BDSM_NONBLOCKING {
     const auto N = static_cast<std::size_t>(n_);

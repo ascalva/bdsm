@@ -15,7 +15,7 @@
   built and measured.
 - Source of truth: docs/DESIGN.md ("Piano assembly", "Performance budget and real-time
   rules", "Plugins", "Testing", "CI") and ADR-0001 as accepted on 2026-12-01.
-- Base: branch `milestone/m3` at 701b952 (9f54c5c plus the license commit, which changed no
+- Base: branch `milestone/m3` at 63a8c5a (8093e52 plus the license commit, which changed no
   code or design text).
 - Evidence: every number is measured (where and how is stated), derived in the text, or
   labelled an estimate. It assembles five designs: a specification map, string sleep, the
@@ -129,14 +129,14 @@ tooling of question 15.
 
 ### 1.3 Decisions recorded after the designs were written
 
-- **License.** AGPL-3.0-or-later (`LICENSE` at the root, commit 701b952; PROGRESS question
+- **License.** AGPL-3.0-or-later (`LICENSE` at the root, commit 63a8c5a; PROGRESS question
   20). JUCE is used under its AGPLv3 option.
 - **JUCE 9.0.6** instead of DESIGN.md's JUCE 8. Per your decision: 9.0.6 was released on
   2026-11-19 under the same dual AGPLv3 and commercial licence, and JUCE 8 now gets security
   releases only. Section 8.1 amends DESIGN.md where it names JUCE 8 or the license.
 - **Plugin identity** (product and manufacturer names, AU codes, bundle ID; gap B30) uses
   placeholders until you pick it (section 10, unresolved list).
-- **Contiguous-mode layout**: built, verified and merged (d423ea6); section 2 gives its
+- **Contiguous-mode layout**: built, verified and merged (5dcf33b); section 2 gives its
   measured numbers.
 
 ### 1.4 What this ADR amends, if approved
@@ -161,21 +161,21 @@ multirate interface; it is not designed and comes back as its own amendment (Q13
 
 ---
 
-## 2. Contiguous-mode layout (built; merged as d423ea6)
+## 2. Contiguous-mode layout (built; merged as 5dcf33b)
 
-Decision 3 is built and merged on `milestone/m3` (branch `m3/layout`, head 5800b24, merge
-d423ea6). It changes no contract: `StringLayout<T>` stores many Craig-Bampton strings'
+Decision 3 is built and merged on `milestone/m3` (branch `m3/layout`, head 23de83c, merge
+5dcf33b). It changes no contract: `StringLayout<T>` stores many Craig-Bampton strings'
 modes in one struct-of-arrays store, each string a segment padded to a multiple of 8; the
 Cluster advances runs of consecutive strings with one port count, with one fused pass per
 sample for one- and two-port strings (this step's apply and the next step's free
 increment) and two passes for three or four ports; the host elimination runs column by
 column. Results equal the per-bank path bit for bit, except that in double a host with 8
 or more ports and nonzero host-port efforts rounds the elimination differently from
-9f54c5c (1 ulp; float output unchanged), and under flush-to-zero the two paths agree up to
+8093e52 (1 ulp; float output unchanged), and under flush-to-zero the two paths agree up to
 the sign of zero. Both are stated in the code and pinned by tests.
 
 Measured (release, M2 Pro; an independent A/B of 22 interleaved rounds per binary against
-9f54c5c, at a load of 3.8-7.3 from other jobs, so absolute times are slightly high and
+8093e52, at a load of 3.8-7.3 from other jobs, so absolute times are slightly high and
 ratios robust; min / median, % of one core at 48 kHz):
 
 | Benchmark | Before | After |
@@ -194,16 +194,16 @@ piano (17.4 + 3.6 µs, less about 1.4 µs of board work counted twice) is about 
 basis of Q2's budget figures.
 
 What this ADR needs from the layout, to agree before step A1 of section 8.4 (line numbers
-at 26835f5):
+at 1676559):
 
 1. Sleeping strings leave the per-sample runs, and a $\beta$ effort never wakes a string
    (3.4). Today the branch's anticipated mask puts the $\beta$ effort into `has_e`
-   (`core/include/bdsm/resonators/string_layout.hpp:309` at 26835f5), so on a moving bridge
+   (`core/include/bdsm/resonators/string_layout.hpp:309` at 1676559), so on a moving bridge
    it would wake every string at every step.
 2. A wake writes the rest state of 3.3, not $q = v = 0$.
 3. Host banks with at least 32 ports (35 if the rim is coupled, Q7) and room to grow, with
    a 64-bit quiet mask (4.6). The branch has `ModalBank::kMaxPorts = 32` and a 32-bit
-   override mask (`modal_bank.hpp:51, 810` at 26835f5).
+   override mask (`modal_bank.hpp:51, 810` at 1676559).
 4. In the cluster, active lists that skip contacts that cannot close, ports with no effort
    and a sleeping host's matrix-vector work (3.9).
 5. Sub-stepped keys (section 6) kept out of the host-rate runs, or given their own run path:
@@ -786,7 +786,7 @@ product is needed only on samples with contact efforts at strings on the bridge.
 | … on samples without bridge contact efforts | 0.09 µs | 0.32 µs |
 
 The increase is +0.9 to +2.0 µs per sample (estimate; 4.3-9.6% of a 48 kHz core), consistent
-with the layout branch's proxy, +1.5 µs (16.9 against 15.4 µs at 99ca351, verifier). At
+with the layout branch's proxy, +1.5 µs (16.9 against 15.4 µs at 2699c9f, verifier). At
 control rate a full rebuild costs 48-58 µs at $H = 32$ (Cholesky form and `build_hosts`' LU;
 7-9% of a 667 µs tick), so changes go through the rank-one service of 3.7.
 
@@ -1602,19 +1602,19 @@ the embedded build green and benchmarks before and after any DSP change (CLAUDE.
 
 | Step | Work | Depends on | Indep. | Status (2026-12-05) |
 | --- | --- | --- | --- | --- |
-| I1 | Plugin scaffold: `BDSM_BUILD_PLUGINS`, JUCE 9.0.6, shared plugin template, BDSM Piano (VST3, AU, Standalone), generic editor, stereo out, sidechain bus, stable parameter IDs, JSON state v1, engine facade with sample-accurate events over a stub engine | placeholder identity (1.3) | yes | done: merged as cab701f (pluginval 8 passes on the macOS VST3; the AU only in CI) |
-| I2 | Control layer: MIDI decoding, CC88 and touch curve, release velocity, pedal and damper map, una corda latch, absolute-sample scheduling, edge cases | — | yes | done: merged as 8dba018 |
+| I1 | Plugin scaffold: `BDSM_BUILD_PLUGINS`, JUCE 9.0.6, shared plugin template, BDSM Piano (VST3, AU, Standalone), generic editor, stereo out, sidechain bus, stable parameter IDs, JSON state v1, engine facade with sample-accurate events over a stub engine | placeholder identity (1.3) | yes | done: merged as 3573033 (pluginval 8 passes on the macOS VST3; the AU only in CI) |
+| I2 | Control layer: MIDI decoding, CC88 and touch curve, release velocity, pedal and damper map, una corda latch, absolute-sample scheduling, edge cases | — | yes | done: merged as 156928b |
 | I3 | CI `plugins` job: pluginval 8, auval, RTSan harness; the same job in `ci_local.sh` | I1 | yes | done with I1 (first GitHub run pending) |
-| I4 | Python: piano scene schema, `control` events, CC passthrough, velocity-0 note-on as release 64, synthetic T19 MIDI files, T9 helpers | — | yes | done: merged as 85db871 |
-| I5 | Board stand-in: modes, line-averaged weights, on-plate placeholder geometry, crown term, radiation weights, $R = 4M/n$; Python reference and C++ generator with tests | — | yes | done: merged as 684b938 (227 modes below 1.5 kHz; recomputed tables in PROGRESS.md) |
-| I6 | FDN tail as a standalone resonator with energy tests and a benchmark | — | yes (not its drive) | done: merged as ea4be35 (the bridge does not drive it yet) |
-| I7 | Case bank and action impactors with T3 and T5, no rim coupling | — | yes | done: merged as bba6862 |
-| I8 | Safety limiter in `core/output` | Q9 | yes | done: merged as adb5b74 |
+| I4 | Python: piano scene schema, `control` events, CC passthrough, velocity-0 note-on as release 64, synthetic T19 MIDI files, T9 helpers | — | yes | done: merged as ea25b5d |
+| I5 | Board stand-in: modes, line-averaged weights, on-plate placeholder geometry, crown term, radiation weights, $R = 4M/n$; Python reference and C++ generator with tests | — | yes | done: merged as c2c3d7a (227 modes below 1.5 kHz; recomputed tables in PROGRESS.md) |
+| I6 | FDN tail as a standalone resonator with energy tests and a benchmark | — | yes (not its drive) | done: merged as 0136905 (the bridge does not drive it yet) |
+| I7 | Case bank and action impactors with T3 and T5, no rim coupling | — | yes | done: merged as 9c46755 |
+| I8 | Safety limiter in `core/output` | Q9 | yes | done: merged as d8ad586 |
 | G | This ADR approved | — | — | |
-| L | Contiguous layout merged; section 2 completed | — | — | done: merged as d423ea6 (head 5800b24) |
-| A1 | Two-axis segment system ($H$ = 32 or 35, block factor), high-band elements feeding I6 | G, L, I5, I6 | no | done: merged as e06a798 on a synthetic board, wired to the stand-in and the FDN as 1b1c45e |
-| A2 | Control-rate host-block update service (3.7): dampers, note-on lifts, later M4 tension | A1 | no | done: merged as c133816 |
-| A3 | Dampers in the cluster | A2, I2, Q3 | no | done: merged as 1c1b5e9; physical dampers everywhere (decided 2026-12-06), being made faster (36.1 µs per sample on the typical scene at merge) |
+| L | Contiguous layout merged; section 2 completed | — | — | done: merged as 5dcf33b (head 23de83c) |
+| A1 | Two-axis segment system ($H$ = 32 or 35, block factor), high-band elements feeding I6 | G, L, I5, I6 | no | done: merged as 69bd0ba on a synthetic board, wired to the stand-in and the FDN as 2c11197 |
+| A2 | Control-rate host-block update service (3.7): dampers, note-on lifts, later M4 tension | A1 | no | done: merged as b0da368 |
+| A3 | Dampers in the cluster | A2, I2, Q3 | no | done: merged as 58d0e01; physical dampers everywhere (decided 2026-12-06), being made faster (36.1 µs per sample on the typical scene at merge) |
 | A4 | String sleep: rest model, gate, policies, active lists | A2, A3 | no | |
 | A5 | Piano builder: 88 keys, una corda, damper tables, segment assignment, case, active contact blocks and the per-key contact solve (B6), output | A1-A4, I5-I8, Q11 | no | |
 | A6 | Top-octave sub-stepping and its selection table | A1 (interfaces), Q12; joins A5 | no | |
@@ -2021,7 +2021,7 @@ approving this ADR.
 - The $\kappa_h$ table (4.2), the connection comparison (5.2), the crossover medians (5.3) and
   the in-band shares (5.5) were computed with the draft's geometry and 428 kg/s; they are
   recomputed on the corrected stand-in, whose mode count (182 below 1.5 kHz) must also be
-  brought into DESIGN.md's 200-300 (step I5). Done at step I5 (merged as 684b938): 227
+  brought into DESIGN.md's 200-300 (step I5). Done at step I5 (merged as c2c3d7a): 227
   modes on a 2.1 x 1.45 m plate, $R$ = 379 kg/s. The recomputed values are in PROGRESS.md
   (board stand-in) and supersede the draft values in those four places and in 5.7 (total
   delay 7763 samples at 48 kHz). The signs of $\rho$ behind 4.3 and 4.4 are rerun in the

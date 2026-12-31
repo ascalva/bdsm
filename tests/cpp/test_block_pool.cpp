@@ -1386,7 +1386,7 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
     return admitted == 0 ? 0.0 : static_cast<double>(n) / static_cast<double>(admitted);
   };
   // Where a worker may never need a rest here: wherever it loses its core often enough that its parks
-  // block, as where the pool's threads fill the cores (main's CI run at 224bb9d, the 3-vCPU macOS runner at
+  // block, as where the pool's threads fill the cores (main's CI run at 41c9bad, the 3-vCPU macOS runner at
   // P = 3: OfflinePool's workers absent from 24% of the blocks, worker 2 with 62,067 joins and no rest or
   // retry) or other programs do (P = 4 on 12 busy cores: absent from 22%, no rest), and in a slow build,
   // whose caller takes longer between two blocks than a park polls (kShortSwitchShare; ThreadSanitizer at
@@ -1855,7 +1855,7 @@ TEST_CASE(
   if (p < 2) return;
   // 100 ms, not 2 ms: a worker that joins and finds no job for the spin cap parks early, which a spin pool
   // never undoes. If the caller loses its core for that long between begin_block and run(), job 1 waits its
-  // whole limit for workers that will not come (main's CI at 328b571, the float job on 4 vCPUs: 1 of 3 came).
+  // whole limit for workers that will not come (main's CI at 0c03fb7, the float job on 4 vCPUs: 1 of 3 came).
   PoolTiming timing = no_rest();
   timing.spin_cap_s = 0.1 * kSlow;
   auto rec = std::make_unique<Recorder>();
@@ -2195,7 +2195,7 @@ void parent_after_fork(Pool& pool, SynthJob& job, Twin& twin, int p, std::uint64
   // A time bound, like the file's other join bounds, not a count of blocks. At P = 3 on a runner of 3
   // vCPUs the caller and the workers want every core, so a worker off its core (woken from a park, or
   // preempted) can wait out a scheduler's time slice while the caller runs block after block alone: a
-  // bound of 400 blocks failed once on CI (the macOS job of PR #19 at 5279a3f, the case run alone in
+  // bound of 400 blocks failed once on CI (the macOS job of PR #19 at 75527e6, the case run alone in
   // ctest, RUN_SERIAL; the whole case, its 400 blocks, both pools and six forks, took 0.14 s).
   const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(kJoinBoundS * kSlow);
   int k = 0;

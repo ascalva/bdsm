@@ -241,7 +241,7 @@ Residuals key_residuals(int note, int K) {
 
 // ADR-0002 6.5 item 5 accepts a run only by ADR-0001 5.4's joint tolerance. In float the rounding
 // term used to be built from float's epsilon, which accepted law residuals far above 5.4's
-// tolerance without counting a Newton failure. In this test's float scenes at 6358b7c: up to 1.3e4
+// tolerance without counting a Newton failure. In this test's float scenes at db47fa8: up to 1.3e4
 // times it at forces above 1e-6 N (|F - Phi| / F up to 1.3e-5) and 1e6 times at a C4 contact onset
 // of 2e-11 N (|F - Phi| / F 1e-3); in fast-thrown clusters, up to 1.5e8 times (0.48 N; PROGRESS.md,
 // the A6 verification fixes' round 3). In float the solved flow moves by the runs' float rounding
@@ -302,7 +302,7 @@ TEST_CASE("Sub-stepping review: a fast-thrown cluster on one segment (T3)", "[su
 // runs, none misses on today's data. With the strings' ends at their level, 2026-12-23, and the hammers still
 // at 1/8 of every string 5 did, by up to 5.8 times, all in the top key, so the bounds leave room for the next
 // table. A fifth pass would have caught them all. Blows of 1 to 7 m/s, what a hand can make, never needed it:
-// in 60,000 steps of ten keys and of six on one segment every one was within 1e-12 after four.) At 6358b7c
+// in 60,000 steps of ten keys and of six on one segment every one was within 1e-12 after four.) At db47fa8
 // the same runs had 3 failing steps and 111 steps of P_max + 1 solves.
 TEST_CASE("Sub-stepping review: randomized fast-thrown clusters on one segment", "[substep][review]") {
   std::mt19937 rng(11);
@@ -546,7 +546,7 @@ void check_solve_cap(const SolveCap& s) {
 
 }  // namespace
 
-// ADR-0002 6.10's worst case per host sample, P_max host solves, rests on the solve cap of e492d81:
+// ADR-0002 6.10's worst case per host sample, P_max host solves, rests on the solve cap of a17cfe4:
 // a run follows a host solve only while solves are left. Float is where the cap decides: there a
 // group can still miss 5.4's tolerance at the P_max-th solve with runs to spare (it started at a
 // host solve, or the later solves moved its flow), and without the cap it ran again and the host

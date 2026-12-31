@@ -1,6 +1,6 @@
 #pragma once
 // A frozen copy of the string kernels as they were before the SIMD layer (core/include/bdsm/
-// resonators/mode_kernels.hpp at aa0e92b, its scalar loops written for the compiler's
+// resonators/mode_kernels.hpp at 3fe3721, its scalar loops written for the compiler's
 // vectorizer), in namespace bdsm::legacy_kernels: the oracle that tests/cpp/test_simd.cpp checks
 // the layer's kernels against, bit for bit (ADR-0003 2.1's Level 0 for P5's kernel changes).
 // Only the namespace and this comment differ from that file's kernels; do not edit it to follow

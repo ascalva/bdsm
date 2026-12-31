@@ -1,6 +1,6 @@
 #pragma once
 // A frozen copy of ModalBank's dot blocks as they were before the SIMD layer took them
-// (ModalBank<T>::dot_block_kernel at e1d1bd1, a scalar loop written for the compiler's
+// (ModalBank<T>::dot_block_kernel at 144126d, a scalar loop written for the compiler's
 // vectorizer, run in blocks of up to four ports), as a free function in namespace
 // bdsm::legacy_kernels: the oracle that tests/cpp/test_simd.cpp checks kernels::dot_block against,
 // bit for bit (ADR-0003 2.1's Level 0 for 6.3's eight-port blocks). Each port's sum depends on

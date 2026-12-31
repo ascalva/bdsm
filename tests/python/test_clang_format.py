@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 # Files allowed to stay unformatted, with their violation counts. A count may only fall, and a
 # file leaves this table once it is clean. Empty since 84321d1 formatted the four files A2's
-# merge (c133816) had left unformatted.
+# merge (b0da368) had left unformatted.
 UNFORMATTED: dict[str, int] = {}
 
 VIOLATION = re.compile(r"^(.+?):(\d+):\d+: error: code should be clang-formatted", re.MULTILINE)

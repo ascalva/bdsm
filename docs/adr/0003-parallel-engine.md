@@ -98,33 +98,33 @@
   (`artifacts/physics-roadmap/`, reviewed; not an ADR). ADRs the roadmap proposes for later
   are named here by topic (for example the air ADR), not by number; the roadmap lists them as
   proposals numbered from 0005.
-- Base: branch `adr/0003` from `milestone/m3` at 0bbec57, with `milestone/m3` merged in on
-  2026-12-07, at 0306050, then at bd14aaf and, for the acceptance, at fbf823b, which changed
+- Base: branch `adr/0003` from `milestone/m3` at 2648af0, with `milestone/m3` merged in on
+  2026-12-07, at 86e8d14, then at 0e3cfa9 and, for the acceptance, at 7de17bb, which changed
   only CLAUDE.md's precision rule and PROGRESS.md (open question 23), so `core/`, `bench/` and
-  DESIGN.md are bd14aaf's there. The measurements used 0bbec57, `m3/dampers-cost`
-  at 67c6fc9, and their merge. During the work `milestone/m3` moved to d86da9d (cb5d1b6 merged
-  `m3/dampers-cost`), then to 0306050, which changed only DESIGN.md, PROGRESS.md and one row of
+  DESIGN.md are 0e3cfa9's there. The measurements used 2648af0, `m3/dampers-cost`
+  at a5a3fa4, and their merge. During the work `milestone/m3` moved to 431827c (38c6b5d merged
+  `m3/dampers-cost`), then to 86e8d14, which changed only DESIGN.md, PROGRESS.md and one row of
   ADR-0002's answer table. `core/` and `bench/` are byte-identical in the measured merge,
-  d86da9d and 0306050, so "today" below means that code. At bd14aaf, fc9d172 merged the
+  431827c and 86e8d14, so "today" below means that code. At 0e3cfa9, 1440b96 merged the
   dampers' cleanup: the same bits (192 of 192 and 120 of 120 strict digests equal to
-  d86da9d's), with the typical scene about 2% faster (2.0% in the minimum, 2.4% in the median:
-  21.56 / 22.03 µs against d86da9d's 21.99 / 22.58, 10 interleaved rounds at load 3.5-4.3) and
+  431827c's), with the typical scene about 2% faster (2.0% in the minimum, 2.4% in the median:
+  21.56 / 22.03 µs against 431827c's 21.99 / 22.58, 10 interleaved rounds at load 3.5-4.3) and
   the other benchmarks the same within the noise (PROGRESS.md). Every DESIGN.md line cited here
-  was checked at bd14aaf, where DESIGN.md is 0306050's (and fbf823b's), and is cited by its
+  was checked at 0e3cfa9, where DESIGN.md is 86e8d14's (and 7de17bb's), and is cited by its
   number there, before 9.4's amendments: none moved; L465 and L529 now count
   18.3k string modes (they said 12k), and L223-L224 carry the full board (decided 2026-12-06),
   whose design is ADR-0004's. ADR-0002's step A6 (top-octave sub-stepping) is built on
-  `m3/substep` (from 2400ccf, before the dampers' speedup), with its review's and its
-  verification's fixes; its numbers below are from that branch's PROGRESS.md at 2401d3d. As
+  `m3/substep` (from 77ccadf, before the dampers' speedup), with its review's and its
+  verification's fixes; its numbers below are from that branch's PROGRESS.md at 7236f34. As
   committed it refuses a dashpot on a sub-stepped string, so its sub-stepped keys that have
   dampers (G2 to F6 at 48 kHz) cannot be damped. It waits for its integration with
   `milestone/m3`, in progress in another workflow on `m3/substep`, which adds physical dampers
   on them (4.6); then for your review (9.1). Its benchmark of a top-octave chord,
   `BM_TopChordFF`, first reported the mean over a run's strike blocks under the label "worst
-  block"; since 6766919 it reports
+  block"; since 068a968 it reports
   the slowest block beside the mean, and the review fixes made the float strike windows 8-55%
   dearer. This ADR's first update quoted the old means (58, 88 and 111% of the period for 5,
-  8 and 10 keys, at 6358b7c) as worst blocks; 3.4 now gives both.
+  8 and 10 keys, at db47fa8) as worst blocks; 3.4 now gives both.
 - Evidence: in `artifacts/m3-parallel/` (gitignored, so local to the machine that ran it),
   cited by subfolder: five studies, `profile/` (where the time goes, the serial fraction,
   Amdahl), `threads/` (a parallel prototype of today's cluster step, synchronization and
@@ -165,12 +165,12 @@
   round ran nothing new either: it quotes more of the precision study's files (the working set
   in double, `cost/board/out/memory_fd.txt`; the chord's estimates on each parameter set,
   `cost/profile/out/estimates_fd*.txt`) and A6's runs per contact step in double
-  (`m3/substep`'s PROGRESS.md at 2401d3d). The acceptance ran nothing new: it quotes the
-  precision report's 1, 2.3, 4 and 5 and PROGRESS.md's open question 23 at fbf823b. Its two
+  (`m3/substep`'s PROGRESS.md at 7236f34). The acceptance ran nothing new: it quotes the
+  precision report's 1, 2.3, 4 and 5 and PROGRESS.md's open question 23 at 7de17bb. Its two
   checks ran nothing new either; the second quotes the precision report's 6 (the Cortex-M7
   not measured, its precision a per-target choice), the firmware smoke
-  (`tests/embedded/firmware_smoke.cpp`) at fbf823b and on `m3/double`, and `m3/double`'s
-  PROGRESS.md at 0c49039. Every number is measured (where and how is stated), derived in the
+  (`tests/embedded/firmware_smoke.cpp`) at 7de17bb and on `m3/double`, and `m3/double`'s
+  PROGRESS.md at ae286ee. Every number is measured (where and how is stated), derived in the
   text, or labelled an estimate. No prototype changed `milestone/m3`: each ran in a scratch
   copy.
 - Machine: the M2 Pro of PROGRESS.md: 8 performance cores in two clusters of 4 (cpu4-7 and
@@ -268,7 +268,7 @@ from the port contract's identities, Q7's kind (Level 1). "Qn" is question n of 
   (G2-C8, mostly $K = 2$); each contact sample runs up to 4 passes, each ending in a serial
   host re-solve. Single-threaded, with nothing else playing, a block in which 5, 8 or 10 top
   keys are struck ff takes 74, 114 and 144% of the period in the worst block and 69, 107 and
-  135% on average (3.4; `m3/substep` at 2401d3d): from eight keys on, such a block is over the
+  135% on average (3.4; `m3/substep` at 7236f34): from eight keys on, such a block is over the
   period. As committed it cannot damp its sub-stepped keys (a group refuses a dashpot, and the
   keys from G2 to F6 have dampers); its integration, in progress, adds physical dampers on them
   (4.6). Q2 (approved) has it reviewed and merged before the parallel step is written, once
@@ -760,7 +760,7 @@ above:
   double build polishes its runs to $10^{-12}$ and takes 3.28 runs per contact step on A6's
   ten-key chord against 2.61 for the float build as committed (option B), 2.93-2.98 against
   2.17-2.35 on random top-ten chords and 3.41 against 3.27 in fast-thrown clusters: 4-35% more
-  (`m3/substep`'s PROGRESS.md at 2401d3d, the three options' table). Their factor in double
+  (`m3/substep`'s PROGRESS.md at 7236f34, the three options' table). Their factor in double
   therefore exceeds the arithmetic one; it is measured once A6's integration lands (P1, P4).
 
 These factors change sizes and the gate's reference (2.1), not this ADR's standard, its
@@ -793,7 +793,7 @@ partition or its schedules.
 - **BM_TopChordFF** (A6, on `m3/substep`): the $n$ top keys struck ff at the start of a
   128-sample block, sub-stepped at their selected $K$, on the stand-in board with its
   high-band elements (`KeyChord`, no FDN, no other keys). It reports the mean over a run's
-  strike blocks and, since 6766919, the slowest of them.
+  strike blocks and, since 068a968, the slowest of them.
 - **full board** (ADR-0004's studies, `full-board/`; added 2026-12-07): the stand-in's modes
   up to 0.45 fs (3,433 at 48 kHz, Kirchhoff count) on today's 32 rows, with the high-band
   elements and the FDN off. Measured: the board alone on the threads study's pool at 1-8
@@ -809,7 +809,7 @@ Phase probes in a scratch copy of `Cluster::step` (the counter `CNTVCT_EL0` afte
 24 MHz), means over $10^5$ samples, the probes' own 11.6 ns per bucket removed; median of
 3 runs per scene at load 3.0-8.0 (`profile/phase_table.txt`). µs per sample:
 
-| Phase | typical at 0bbec57 | typical today | wired | proxy, idle | proxy, 8 keys | ff chord, contact samples | chord, 23 contacts, contact samples |
+| Phase | typical at 2648af0 | typical today | wired | proxy, idle | proxy, 8 keys | ff chord, contact samples | chord, 23 contacts, contact samples |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | strings: free pass | 17.01 | 4.43 | 2.62 | 4.35 | 4.40 | 4.38 | 4.42 |
 | strings: apply pass | 15.79 | 14.08 | 10.68 | 14.12 | 14.03 | 14.35 | 14.06 |
@@ -825,7 +825,7 @@ Phase probes in a scratch copy of `Cluster::step` (the counter `CNTVCT_EL0` afte
 | output path: high-band drive, FDN, mics | — | — | 0.72 | 0.75 | 0.74 | 0.78 | 0.74 |
 | **total** | **37.45** | **22.48** | **17.63** | **33.87** | **24.09** | **168.36** | **33.41** |
 
-- Today's typical scene is 108% of a core; the dampers' speedup (cb5d1b6) took it from
+- Today's typical scene is 108% of a core; the dampers' speedup (38c6b5d) took it from
   180%. Plain builds without probes agree: 22.65 / 22.76 µs (min / median), and the
   benchmark itself 22.43 / 22.67 (`profile/bench_rounds1/`, load 4.3-5.3).
 - The apply pass is 63% of the step (the three-port run alone 12.65 µs; the two-port run
@@ -918,7 +918,7 @@ scene with the full board, estimated by ADR-0004 from these: 34.8 µs single-thr
   is serial, so threads cannot fix it (at most 1.1×). With 23 contacts the worst block runs
   at 35.7-38.0 µs per sample (171-182%), about 38-40 µs with the idle tails: single-threaded,
   an 8-key ff chord still misses its deadline.
-- **Top-octave sub-stepping (A6, measured on `m3/substep`; its PROGRESS.md at 2401d3d).**
+- **Top-octave sub-stepping (A6, measured on `m3/substep`; its PROGRESS.md at 7236f34).**
   48 keys sub-stepped at 48 kHz (G2-C8; $K = 2$ for most, 3-5 for D7-C8). A sub-stepped key's
   contact step runs passes: a run of each live (or possibly closing) key's $K$ sub-steps, then
   a host re-solve with the runs' forces frozen (host-rate contacts re-solved by their joint
@@ -930,7 +930,7 @@ scene with the full board, estimated by ADR-0004 from these: 34.8 µs single-thr
   measurement an ff strike of a sub-stepped C7 cost 77 µs more than at the host rate at
   $K = 2$ and 157 µs more at $K = 4$; the review fixes then made the float strike windows
   (the strike plus 192 samples) 8-55% dearer: 249 and 385 µs at $K$ = 2 and 4, medians.
-  `BM_TopChordFF`'s strike block, single-threaded (6766919's measurement: Release, 5
+  `BM_TopChordFF`'s strike block, single-threaded (068a968's measurement: Release, 5
   interleaved rounds at load 4.0-8.8; the mean over a run's strike blocks, and the median over
   the rounds of each round's slowest block, wall-clock):
 
@@ -1024,7 +1024,7 @@ the 0.57 most likely reflects placement without a workgroup; in this revision's 
 
 ### 3.6 What the prototypes and emulations achieved
 
-**S1 on today's step** (`threads/`): `Cluster::step_par2` in a scratch copy of 67c6fc9
+**S1 on today's step** (`threads/`): `Cluster::step_par2` in a scratch copy of a5a3fa4
 (`threads/src/cluster_step_par.diff`). The strings' runs are split into $P$ contiguous
 parts; each part does its strings' free terms and the $R_{0,H}$ chains of the rows wholly
 inside it (part 0 also the board's free pass); the caller does the host solve; each part
@@ -1053,7 +1053,7 @@ gang: part $p$ always runs on participant $p$. On the typical scene, interleaved
   parallel), comparing the float state and, per sample, the double sums ($R_{0,H}$, host
   efforts, $\Delta$). Scene: dampers engaged; no hammers, contacts or external efforts.
 
-**S2 from the math** (`math/proto/par_proto.cpp`, at d86da9d): a row-owned engine on the
+**S2 from the math** (`math/proto/par_proto.cpp`, at 431827c): a row-owned engine on the
 schedule of 4.3, compared with `bdsm::Cluster` compiled from the same headers in the same
 binary.
 
@@ -1628,9 +1628,9 @@ its sub-stepped keys, below, and then for your review) adds sub-stepped string s
 (`add_substep_string`, the hybrid relation $Z^{(K)}$, $R_0^{(K)}$ of ADR-0002 6.4 on the host's
 rows), a `SubstepGroup` per key whose fast side is a cluster of its own at $K f_s$, and the
 pass structure of 3.4. It touches `Cluster::step`, which P3 rewrites, so it is reviewed and
-merged first (Q2): it was built from 2400ccf, before the dampers' speedup, and merging it
+merged first (Q2): it was built from 77ccadf, before the dampers' speedup, and merging it
 after P3 would mean a hard merge of 5178 inserted lines in 28 files (`git diff --shortstat
-2400ccf m3/substep` at 2401d3d; 3399 at 6358b7c, before its review's and verification's
+77ccadf m3/substep` at 7236f34; 3399 at db47fa8, before its review's and verification's
 fixes).
 
 - **Idle** (the can-close predicate holds): a sub-stepped key's strings are ordinary strings
@@ -1650,13 +1650,13 @@ fixes).
   average over the strike blocks) are measured on the parallel step at P4; T21 includes those
   scenes.
 - **The can-close predicate** of A6 is the one P2 uses (4.4).
-- **Dampers on sub-stepped keys: a gap in A6 as committed, being closed now.** At 2401d3d a
+- **Dampers on sub-stepped keys: a gap in A6 as committed, being closed now.** At 7236f34 a
   sub-stepped group refuses a string with a dashpot port (the dashpot couples the string's
   modes, so the per-mode collapsed map and the superposition do not apply; `m3/substep`'s
   PROGRESS.md, open item 3). At 48 kHz the sub-stepped set includes the damped keys G2 to F6,
   so as committed those keys cannot be damped. The per-mode loss that open item proposed is the
   fallback your decision of 2026-12-06 excludes: physical dampers on every damped key, whatever
-  they cost (PROGRESS.md at bd14aaf). A6's integration with `milestone/m3`, being built now in
+  they cost (PROGRESS.md at 0e3cfa9). A6's integration with `milestone/m3`, being built now in
   another workflow, adds physical dampers on the sub-stepped keys. Its design and its cost are
   not known here and are not estimated: they come with its own record and review, before A6 is
   merged (Q2). How a damped sub-stepped string runs, idle and in contact, is that design's; the
@@ -2056,7 +2056,7 @@ review.
   each worker", T5 (L570) checked the same, and CLAUDE.md's "Audio path" line said the same. As
   written they forbade the interval's start and finish, which 5.8 already names, and the joins and
   leaves this note adds. With your approval the note carries these rows, in 9.4's form (DESIGN.md's
-  lines at eaa8e8e), applied in its commit; L547's second sentence also writes down decision 2(a),
+  lines at 24668c0), applied in its commit; L547's second sentence also writes down decision 2(a),
   which L547 predates. The alternative, reading L547's "(ADR-0003)" as handing the list to the ADR,
   would have needed no DESIGN.md change.
 
@@ -2322,7 +2322,7 @@ machine before A9.
   AudioToolbox SPI.
 - **Deployment target:** none is set today (local builds default to macOS 27). Workgroups and
   libc++'s atomic wait need macOS 11 (Q6; you approved macOS 11 as the minimum).
-  - **Amended 2026-12-20:** P6.0 (PR #16, merged as 5a48ae3) sets it. `CMAKE_OSX_DEPLOYMENT_TARGET`
+  - **Amended 2026-12-20:** P6.0 (PR #16, merged as 4045afb) sets it. `CMAKE_OSX_DEPLOYMENT_TARGET`
     is 11.0, a cache entry set before `project()` (a value given with `-D` is kept), and
     `pyproject.toml` repeats it, so bdsmcore's wheel is tagged `macosx_11_0_arm64`. The core, the
     tests, bdsmcore and the plugins record macOS 11.0 as their minimum, and a call to a newer API
@@ -2480,7 +2480,7 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
   stores the same layout takes 11.0 µs against the real 12.5 µs. The 468 short segments
   (horizontal reductions, loop exits) cost about 1.5 µs and the padding to 8 slots 7%.
 - **Explicit NEON of the same algorithm** gains 2.5% alone and 0-2% in place (noise at load
-  14-16), and is bit-identical: swapped into a scratch copy of 67c6fc9 it passes
+  14-16), and is bit-identical: swapped into a scratch copy of a5a3fa4 it passes
   `test_string_layout` (66 073 assertions), `test_dampers_layout`, `test_dampers` and
   `test_cluster`. Clang lowers the intrinsics to the same IR, and its loop-strength reduction
   then makes 43 instructions per chunk in place against 35 alone.
@@ -2930,7 +2930,7 @@ any DSP change (CLAUDE.md).
 | Step | Work | Depends on | Level |
 | --- | --- | --- | --- |
 | G3 | Done (2026-12-07): this ADR accepted. Q1-Q11 were answered on 2026-12-07 and Q12 the same day ("and i accept q12"); DESIGN.md took 9.4's texts at acceptance, all but L529-536's, whose text comes back to you with A8's values (9.4, 13); L523's came out again after the acceptance's first check (section 14) and went back in as "float64 arrays" with your OK of 2026-12-07 (13) | — | — |
-| A6 | Top-octave sub-stepping (built on `m3/substep`; as committed at 2401d3d without dampers on its sub-stepped keys): its integration, in progress, brings it up to `milestone/m3` (the dampers' speedup) and adds physical dampers on the sub-stepped keys (4.6); then your review and the merge | Q2 (approved) | — |
+| A6 | Top-octave sub-stepping (built on `m3/substep`; as committed at 7236f34 without dampers on its sub-stepped keys): its integration, in progress, brings it up to `milestone/m3` (the dampers' speedup) and adds physical dampers on the sub-stepped keys (4.6); then your review and the merge | Q2 (approved) | — |
 | P1 | The exactness and measurement harness, ready before the parallel step exists: `ReferenceCluster` (7.3); T21's sweep, extensible, and its mutants; the serial emulation of S2's order extended to the idle tails on row owners and to A6's passes; the deterministic interleaving executor, over units of several kinds and several completion counts per sample: rows, the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2), and with Q12 also strings and a string's mode ranges as units and jobs of more than one kind; the system-call checks of 7.2; a TSan job; the benchmarks of 7.5; the quiet-machine protocol, in double, re-measuring this ADR's float times (section 3), with the two-harness efficiency question (3.5); `FP_FAST_FMA*` in the embedded log; the accuracy gate's harness and its double-double reference build, with every per-sample function in double-double, the contact law included, and its own error measured on the contact scenes before the first gate runs (2.1, 7.3) *Amended 2026-12-23 by ADR-0017: P1.2 and P1.6 come first; P1.3, S2's order in series, falls away; P1.4 takes units of one part per block* | A6 | — |
 | P2 | The serial path (4.4): the live set and its scans, resting hammers, reused start flows, the conservative can-close bound shared with A6; the P2 on/off test; the piano proxy as a benchmark | A6 | 0 |
 | P3 | The executor interface with block boundaries and the job protocol (5.2); the serial executor in the core; wait policies; per-sample hooks inside jobs (the catch, audited energy and records, external inputs); rows, LPT, strings ordered by row; units of several kinds and phases inside a sample: the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2); with Q12 also strings and a string's mode ranges as units, the job descriptor's kind, and the row count from the plan; with your decision of 2026-12-14, the job keyed by solver cluster, sub-block units for a cluster that synchronizes with no other, and a synthetic two-cluster scene in P3's check (5.2's amendment of 2026-12-14); with your decisions of 2026-12-18 and 2026-12-19, 64-bit claim tickets, `JobCall`, `quiesce()`, `begin_block` with the participant count, rows claimed per sample and phase under S1, the claim order of drivers and trailing units, and the spin-then-park policy in a header-only target outside `core/` (5.2's protocol note of 2026-12-19); schedule S1; the test pool; T21 green at 1-8 participants; exit: a threaded run with contacts and dampers against the reference | P1, G3 | 0 |
@@ -3041,7 +3041,7 @@ decision of 2026-12-07 on the audio path's precision, "the whole path in double"
 PROGRESS.md's open question 23 names these lines and sends their text here. They were written
 after your answer to Q12, so the ADR you accepted did not hold them; you approved them on
 2026-12-07 (13), L77 and L633 with a clause for the Cortex-M7 and L523 as "float64 arrays".
-The lines are those of DESIGN.md at bd14aaf, the same at 0306050 and at fbf823b; in DESIGN.md
+The lines are those of DESIGN.md at 0e3cfa9, the same at 86e8d14 and at 7de17bb; in DESIGN.md
 as amended, the new T21 line puts each later line one lower (L633 at L634, L723 at L724, L724
 at L725-L726).
 
@@ -3070,7 +3070,7 @@ reference tables by hash (L524). The acceptance's first check (section 14) there
 L523's text out of DESIGN.md again, and you chose "float64 arrays" (13): one format and one
 content hash per table in every build.
 
-| Line | Before (bd14aaf) | After |
+| Line | Before (0e3cfa9) | After |
 | --- | --- | --- |
 | L525 | "Determinism: seeded RNG per instance; renders are bit-identical on the same platform and compiler." | "... bit-identical on the same platform (architecture, OS math library version, compiler and flags), for any thread count and any block size (ADR-0003)." |
 | L224 | "... the design and its cost are in ADR-0003." | "... the design and its cost are in ADR-0004." (the full board's design went there; if ADR-0004's own text replaces L224 first, this row lapses: it did not, ADR-0004 being still proposed at acceptance) |
@@ -3089,9 +3089,9 @@ content hash per table in every build.
 | L523 (mode tables) | "... physical units independent of sample rate; float32 arrays) ..." | "... physical units independent of sample rate; float64 arrays) ..." (approved 2026-12-07, 13): one format in every build, because a float32 table that fed the board's coupling weights would bring into the double path the reduced precision 2.1 excludes (the precision report's 5). (The acceptance commit applied "... arrays in the audio path's precision) ...", which ties a table's format and content hash to the build; the acceptance's first check took it out again: section 14) |
 | L543 | "Struct-of-arrays layout, float32, contiguous mode coefficients; skip sleeping resonators." | "Struct-of-arrays layout, double, contiguous mode coefficients; skip sleeping resonators." (approved 2026-12-07, 13) |
 | L633 (conventions) | "float in the audio path, double for coefficient math and tests, and a `BDSM_DOUBLE` build for energy audits." | "double in the audio path and for coefficient math and tests; a float configuration is kept compiling and tested as a non-default option; the Cortex-M7 build's precision is chosen for that target when it is measured, double preferred for consistency." (approved 2026-12-07, 13) |
-| L724 | "SI units with suffixes (freq_hz, mass_kg). float in the audio path, double for coefficients." (the brief's copy of CLAUDE.md's rule) | CLAUDE.md's rule as fbf823b set it, verbatim, so that the copy reads as the file does: the two lines below the table (approved 2026-12-07, 13) |
+| L724 | "SI units with suffixes (freq_hz, mass_kg). float in the audio path, double for coefficients." (the brief's copy of CLAUDE.md's rule) | CLAUDE.md's rule as 7de17bb set it, verbatim, so that the copy reads as the file does: the two lines below the table (approved 2026-12-07, 13) |
 
-The two lines of L724's row, as CLAUDE.md has them since fbf823b:
+The two lines of L724's row, as CLAUDE.md has them since 7de17bb:
 
 ```markdown
 - SI units with suffixes (freq_hz, mass_kg). double in the audio path and for coefficients
@@ -3100,7 +3100,7 @@ The two lines of L724's row, as CLAUDE.md has them since fbf823b:
 
 CLAUDE.md's "Audio path: no locks, syscalls, logging or I/O." is your file. You approved Q3
 on 2026-12-07, so the matching text was yours to apply; the acceptance commit left CLAUDE.md
-as fbf823b set it, and DESIGN.md L723, the brief's copy of the "Audio path" line, is in no
+as 7de17bb set it, and DESIGN.md L723, the brief's copy of the "Audio path" line, is in no
 row above. With your OK of 2026-12-07 (13), CLAUDE.md's line and L723 read as below,
 verbatim, so both allow the per-block wake and park that L541 allows:
 
@@ -3130,7 +3130,7 @@ section 3's factors until P1 re-measures them in double.
 | typical | 22.1-22.5 µs (106-108%) | unchanged | measured with S1: 9.0-9.2 µs as a static gang (43-44% of the period), 11.0 µs with dynamic claiming (53%); the plugin's affinity-first claiming not measured (P4, P6); S2 estimated 6.8 µs (workgroup set) to 10.6 µs (no-workgroup set); the Level-0 SIMD changes about −0.6 to −0.75 µs more | `threads/`; `apply-review/out/estimates.txt`; 6.3's kernel gains spread over 4 participants |
 | piano proxy, idle | 33.9 µs (163%) | about 26.5 µs (127%): the 8-key proxy (24.1, measured) plus the idle contacts' tails (2.4); 28.0 µs without reused start flows | S2 8.6 µs (workgroup set) to 12.7 µs (41-61% of the period); 10.3-14.0 µs if the idle tails stay on the solver | `estimates.txt` |
 | 8-key ff chord, contact samples | 168.4 µs (808%) | about 35.8 µs (172%): the 23-contact chord (33.4, measured) plus the idle tails | S2 17.9 µs (workgroup set) to 22.0 µs (86-105%); during a pedal release 18.6-22.7 µs (89-109%) | `estimates.txt` |
-| top-octave ff chord (A6, no other strings) | worst block 74% (5 keys), 114% (8), 144% (10); on average over the strike blocks 69, 107 and 135%; measured | — | not estimated: each pass adds a synchronization and a serial re-solve (4.6); measured at P4 | `m3/substep`'s PROGRESS.md at 2401d3d (6766919's measurement, 3.4) |
+| top-octave ff chord (A6, no other strings) | worst block 74% (5 keys), 114% (8), 144% (10); on average over the strike blocks 69, 107 and 135%; measured | — | not estimated: each pass adds a synchronization and a serial re-solve (4.6); measured at P4 | `m3/substep`'s PROGRESS.md at 7236f34 (068a968's measurement, 3.4) |
 
 **With the full board (ADR-0004; estimates, added 2026-12-07).** The same scenes with the
 full board in place of today's, at 48 kHz: the board's single-threaded and 4-participant
@@ -3259,7 +3259,7 @@ participants (`full-board/bridge/cost/out/ticks.txt`).
     about 60 µs at 1024 with cold caches), most at small blocks; the elastic rule absorbs part
     of it (not yet measured).
 17. **Deployment target:** workgroups and the atomic wait need macOS 11; none is set today
-    (Q6 approved macOS 11 as the minimum). **Amended 2026-12-20:** P6.0 (5a48ae3) sets 11.0 as
+    (Q6 approved macOS 11 as the minimum). **Amended 2026-12-20:** P6.0 (4045afb) sets 11.0 as
     the build's target (5.6). What remains: no CI step reads the binaries' minimum yet, so a later
     flag or preset that changed it would go unnoticed.
 18. **Host behaviour:** the workgroup can change with the device (workers re-join, and the
@@ -3697,18 +3697,18 @@ your recommendations". The recommendations put to you that day, settled item by 
 - L77, L543, L633 and L724 restate the decision: double in the audio path and for coefficient
   math and tests, with a float configuration kept compiling and tested as a non-default
   option (L77, L633); a double struct-of-arrays layout (L543); and the brief's copy of
-  CLAUDE.md's rule as fbf823b set it (L724). They went into DESIGN.md with the acceptance.
+  CLAUDE.md's rule as 7de17bb set it (L724). They went into DESIGN.md with the acceptance.
   Settled: they stay as written, L77 and L633 with the next item's clause.
 - The Cortex-M7. L77 and L633 as first applied named no exception for the embedded build, so
   they made the Cortex-M7 build double too, which your decision did not name. The precision
   report did not measure that target and left the embedded build's precision a per-target
   choice (its 6: the core is a template, and the M7's preset names a double-precision FPU,
-  `fpv5-d16`; 2.6), as the ADR you accepted said (2.1 and risk 20 at 6d17f32, restored after
+  `fpv5-d16`; 2.6), as the ADR you accepted said (2.1 and risk 20 at 4301e46, restored after
   the acceptance's second check, section 14). CI only compiles that build, so its cost against
   L552's target (one 40-mode string with hammer, or one 150-mode membrane with beater, at 50%
   CPU or less at 48 kHz) is measured in neither precision (PROGRESS.md open question 17), and
   the firmware smoke (`tests/embedded/firmware_smoke.cpp`) instantiates `StringKey<float>` at
-  fbf823b and on `m3/double`. Settled: the M7's precision stays a per-target choice until that
+  7de17bb and on `m3/double`. Settled: the M7's precision stays a per-target choice until that
   target is measured, double preferred for consistency. L77 and L633 take that clause after
   their float configuration's: "the Cortex-M7 build's precision is chosen for that target when
   it is measured, double preferred for consistency". L543 and L724 need no change: like the
@@ -3775,7 +3775,7 @@ The budget table's text (L529-536) still comes back to you, with its values from
 
 ## 14. Review record
 
-The draft (51ac0ad) was reviewed through two lenses; every blocker, major and minor issue is
+The draft (ed89150) was reviewed through two lenses; every blocker, major and minor issue is
 applied above, with two differences of form:
 
 - **The interleaving executor.** The review suggested participants as step functions on one
@@ -3798,7 +3798,7 @@ interval.
 physics roadmap's, both reviewed (header), and it changes no proposal of sections 2-9 except
 as your answers and the full board require. The joint review below then checked it.
 
-- `milestone/m3` merged in at 0306050 and then at bd14aaf, with no conflict. Every DESIGN.md
+- `milestone/m3` merged in at 86e8d14 and then at 0e3cfa9, with no conflict. Every DESIGN.md
   line cited here was checked: none moved; L465 and L529 count 18.3k string modes now, and
   L223-L224 carry the full board. The code this ADR names (`Cluster::step<false>`,
   `free_run`, `hybrid_terms`, `free_pass`, `TwoAxisBridge::hammer_row`, `joint_residual`,
@@ -3806,7 +3806,7 @@ as your answers and the full board require. The joint review below then checked 
   `row_dot`, `apply_run`, `run_apply`, `apply_phase`, `kCacheLine`, `DenormalGuard`,
   `BDSM_LANES_AS_LOOP`, `fp.hpp`'s comment on `fpv5-sp-d16`, the M7 toolchain's
   `-mfpu=fpv5-d16`, `engine.hpp`'s `render()`, `BM_DamperTypical/0`, `BM_DamperRelease`) is
-  where it was. The dampers' cleanup at bd14aaf changed `cluster.hpp`, `cb_string.hpp`,
+  where it was. The dampers' cleanup at 0e3cfa9 changed `cluster.hpp`, `cb_string.hpp`,
   `string_layout.hpp`, `dampers.hpp` and `bench_dampers.cpp` with the same bits; the facts
   4.4 quotes from them (`free_run` copies `flow_end` into `flow_now`, `hybrid_terms` sets
   `v_b_now = v_b`, a bank's `free_pass` copies `flow_end` into `flow_now`) were re-read there
@@ -3820,21 +3820,21 @@ as your answers and the full board require. The joint review below then checked 
 - Your decisions of 2026-12-06 on the accurate model and real time (open question 22, and
   performance as a priority): 1.1, 5.7, 8, 9, 10.
 - Section 15 and Q12, from the physics roadmap.
-- Tests on the merged trees: with 0306050, `ctest --preset dev` 332 of 332 passed; with
-  bd14aaf (the dampers' cleanup adds its round-4 tests), 349 of 349; `uv run pytest` 535
+- Tests on the merged trees: with 86e8d14, `ctest --preset dev` 332 of 332 passed; with
+  0e3cfa9 (the dampers' cleanup adds its round-4 tests), 349 of 349; `uv run pytest` 535
   passed and 2 skipped on both.
 
 **The joint review (2026-12-07).** This ADR, ADR-0004 and the physics roadmap were then
 reviewed together, each against the others and against their evidence. Sixteen issues
 concerned this ADR (3 major, 13 minor; two repeat others), and all are fixed. Nothing new
-was run: A6's figures were re-read from `m3/substep`'s PROGRESS.md at 2401d3d, the sizes of
+was run: A6's figures were re-read from `m3/substep`'s PROGRESS.md at 7236f34, the sizes of
 section 15 from the roadmap's revision 5 (its 8.8 and 8.9, now
 `artifacts/physics-roadmap/physics-roadmap_v5.md`; `fix-r4/i1_scenes.txt`), and the code facts
 from `milestone/m3`.
 
 | # | Severity | Issue | Fix | Where |
 | --- | --- | --- | --- | --- |
-| 1 | major | A6's top-octave figures were 6358b7c's means, labelled worst blocks; the merge size was 6358b7c's | Re-quoted from 2401d3d (6766919's benchmark): worst blocks 74, 114 and 144% of the period for 5, 8 and 10 keys, means 69, 107 and 135%, so from eight keys such a block is over the period; the merge is 5178 inserted lines | header, 1.1, 1.2, 3.1, 3.4, 4.6, 10 |
+| 1 | major | A6's top-octave figures were db47fa8's means, labelled worst blocks; the merge size was db47fa8's | Re-quoted from 7236f34 (068a968's benchmark): worst blocks 74, 114 and 144% of the period for 5, 8 and 10 keys, means 69, 107 and 135%, so from eight keys such a block is over the period; the merge is 5178 inserted lines | header, 1.1, 1.2, 3.1, 3.4, 4.6, 10 |
 | 2-3 | major (two issues) | Per-string and M10 sizes gave the Level-1 forms only, often unlabelled and older than the roadmap revision they cited; Q12 called them the roadmap's | L0 first, then the Level-1 forms: per string 5.9-23.6 periods with L0 and 2.9-15.3 with the Level-1 forms over every configuration, the typical scene 5.9-6.1 and 2.9-3.5; M10 up to about 24.5-64.5 with L0 and 12.8-42.0 with the Level-1 forms; offline about 22 times real time with L0 and 12-13 with A or O; Q12 names revision 5 | header, 1.2, 5.7, 10, 15.1-15.3, Q12 |
 | 4 | minor | Four other section-15 sizes were older than the final figures: M10's periods, the working sets, 19,436 modes, the unscaled Mindlin proxy | Revision 5's: M10 12.8-42.0 periods (L0 up to 64.5), up to 45.1 and 67.4 MB with the in-plane modes (weights 65-91%), 19,485 modes, the proxy scaled to 9,264 modes | 15.2, 15.3 |
 | 5 | minor | 1.2's per-string typical scene at 2.9-3.6 periods | 2.9-3.5 (A, B' or O, the host solve at its p50), as section 10 has it | 1.2 |
@@ -3880,7 +3880,7 @@ and its 4.8 in M3 (1.4's last row, Q12, 15.4; ADR-0004 1.5). Tests at this revis
 third time (`artifacts/m3-parallel/JOINT_REVIEW_R3.json`; its issue numbers below). Seven
 issues concerned this ADR (1 major, 6 minor), and all are fixed. Nothing new was measured: the
 fixes re-read `apply-review/out/level1.txt` and `s3contact.txt`,
-`core/include/bdsm/junctions/contact.hpp` at bd14aaf, `artifacts/physics-roadmap/fix-r2/g4_costs.txt`
+`core/include/bdsm/junctions/contact.hpp` at 0e3cfa9, `artifacts/physics-roadmap/fix-r2/g4_costs.txt`
 §1 and `full-board/finish/out/derived.txt` 3.; `joint-r3/jr3_numbers.txt` derives the rest from
 the files it names.
 
@@ -3918,7 +3918,7 @@ Also in this revision, beyond the review's issues:
 - **The roadmap's revision 8** (then `physics-roadmap.md`, now `physics-roadmap_v8.md`;
   revision 7 is `physics-roadmap_pre-r4.md`) is cited where revision 7 was; in 8.9 it changed
   only requirement 8's note on the precision study and its introduction's citation of this ADR
-  (0d77ff0 to adc4f93). (This sentence left the citation out until the fourth round's fixes
+  (daa7bf7 to 9234a6c). (This sentence left the citation out until the fourth round's fixes
   were checked a third time; see the end of this section.)
 
 Tests at this revision: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed
@@ -3931,7 +3931,7 @@ this ADR (all minor; two of them one issue), and all are fixed. Nothing new was 
 fixes compare the roadmap's revision 9 with its revision 8 (8.5, 8.7, 8.9) and re-read the
 precision study's `cost/profile/out/estimates_fd.txt`, `estimates_fd_doublex.txt`,
 `cost/board/out/memory_fd.txt` and `fix1/out/board/board_tables.txt`, `m3/substep`'s
-PROGRESS.md at 2401d3d and `core/include/bdsm/junctions/cluster.hpp` at bd14aaf
+PROGRESS.md at 7236f34 and `core/include/bdsm/junctions/cluster.hpp` at 0e3cfa9
 (`ClusterAudit::parametric_work`).
 
 | # | Severity | Issue | Fix | Where |
@@ -3960,13 +3960,13 @@ roadmap's revision 11 against its revision 10 (`physics-roadmap_v10.md`).
 | --- | --- | --- | --- | --- |
 | 2, 6 | minor (one issue, twice) | Requirement 9's "What" gave the morph's state convention, displacement and momentum held, as settled, while the roadmap's Q16(b) still asks it (momentum held, recommended, or velocity held); since answering Q12 accepts this ADR, it would also have answered Q16(b) | "A morph's parametric work at a fixed state (the work of each table or weight change, with the state held as the roadmap's Q16(b) decides, pending: displacement and momentum, its recommendation, or displacement and velocity)". The term, its place beside the host updates' parametric work and its fold order stay as written; they are the same under either convention, so answering Q12 does not answer Q16(b) | 15.1, 15.3 item 9 |
 | 4 | minor | Working sets and the L2 were given in MB and in MiB, one unit here (the evidence files count "MB = 2^20 bytes"), while the weights and bandwidths are decimal MB; and "up to 16.5 MiB with the bridge's table: the board 12.9 MiB, the host 1.7, the strings 1.5" summed to 16.1 | A units bullet after the machine line. Every working set and the L2 in MiB (header, 1.2, 6.7, 8, 15.2 row 7, 15.3 item 7), no number changed; the weights (6.5 and 13 MB), the bytes a pass streams and the bandwidths stay decimal. The board in double: 12.9 MiB bare and 13.3 MiB with bound A's table (`memory_fd.txt`) | header, 1.2, 3, 6.7, 8, 15.2, 15.3 item 7 |
-| 5 | minor (the roadmap's) | The roadmap cited this ADR's section 15 at 84ca03a in its section 8's introduction and at adc4f93 in its 8.9's, for the same statement | The roadmap's revision 11 cites this revision in both. 15.1 and the header say that in 8.9 revision 11 changed only requirement 7's unit and that citation; section 10 and Q12 cite the roadmap's revision 11 | header, 10, 13 (Q12), 15.1 |
+| 5 | minor (the roadmap's) | The roadmap cited this ADR's section 15 at 63f85a2 in its section 8's introduction and at 9234a6c in its 8.9's, for the same statement | The roadmap's revision 11 cites this revision in both. 15.1 and the header say that in 8.9 revision 11 changed only requirement 7's unit and that citation; section 10 and Q12 cite the roadmap's revision 11 | header, 10, 13 (Q12), 15.1 |
 
 Tests at this revision: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed
 and 2 skipped.
 
 **The fourth round's fixes, checked a third time (2026-12-07).** A third check read the
-fixes again: the roadmap's revision 11, this ADR at 999a7db, ADR-0004 and the precision
+fixes again: the roadmap's revision 11, this ADR at 1909734, ADR-0004 and the precision
 report. It raised five issues (all minor; numbered below in the order it gave them; no file
 holds them, and the roadmap's section 13 records them all). Two concern this ADR, and both are
 fixed. Nothing new was measured: the fixes re-read `simd/results/padding.txt`, the two memory
@@ -3978,7 +3978,7 @@ to 12.
 | # | Severity | Issue | Fix | Where |
 | --- | --- | --- | --- | --- |
 | 2 | minor (every document's) | The units bullet put each part of a working set in MiB, yet the strings' part stayed "765 KB", which is 765 KiB (19,584 slots × 40 bytes = 783,360 bytes, `simd/results/padding.txt`; the memory models count 765 × 1,024 bytes, 0.75 MiB), and the L1 was "128 KB" (131,072 bytes), while 6.7's "110 KB" share of the weights is decimal (a quarter of 439,424 bytes) | The units bullet: binary sizes in KiB and MiB, KB, MB and GB decimal; the strings' stream, a core's share and the L1 in KiB. 3.1, 6.1, 6.7, 8 and 15.3 item 7: 765 KiB; 6.7: shares of 128 KiB or less and about 191 KiB, the L1 128 KiB, and at 32 rows each participant's weights about 107 KiB, a quarter of 439 KB. No size changed | header, 3.1, 6.1, 6.7, 8, 15.3 item 7 |
-| 3 | minor | The header, section 14's note on the third round and 15.1 said that in 8.9 the roadmap's revision 8 changed only requirement 8's note, but it also moved its introduction's citation of this ADR from 0d77ff0 to adc4f93 (`physics-roadmap_pre-r4.md` against `physics-roadmap_v8.md`; the roadmap's section 13 says so), as revision 7 had moved it from d53ed75 to 0d77ff0; only revision 11's move was counted | 15.1 says once that revisions 7, 8, 11 and 12 each moved 8.9's citation of this ADR to its head at the time (d53ed75 to 0d77ff0, adc4f93, 999a7db and this revision; revisions 9 and 10 kept adc4f93) and, apart from that, what each changed in 8.9: revision 7 two labels, revision 8 requirement 8's note, revision 9 requirement 9, revision 10 nothing, revision 11 requirement 7's unit, revision 12 nothing. The header says the same in short; section 14's note on revision 8 names the citation too, marked as corrected | header, 14, 15.1 |
+| 3 | minor | The header, section 14's note on the third round and 15.1 said that in 8.9 the roadmap's revision 8 changed only requirement 8's note, but it also moved its introduction's citation of this ADR from daa7bf7 to 9234a6c (`physics-roadmap_pre-r4.md` against `physics-roadmap_v8.md`; the roadmap's section 13 says so), as revision 7 had moved it from 758ee2c to daa7bf7; only revision 11's move was counted | 15.1 says once that revisions 7, 8, 11 and 12 each moved 8.9's citation of this ADR to its head at the time (758ee2c to daa7bf7, 9234a6c, 1909734 and this revision; revisions 9 and 10 kept 9234a6c) and, apart from that, what each changed in 8.9: revision 7 two labels, revision 8 requirement 8's note, revision 9 requirement 9, revision 10 nothing, revision 11 requirement 7's unit, revision 12 nothing. The header says the same in short; section 14's note on revision 8 names the citation too, marked as corrected | header, 14, 15.1 |
 
 Also brought in line: this ADR cites the roadmap as revision 12 at `physics-roadmap.md` and
 revision 11 at `physics-roadmap_v11.md` (header, 10, 13 (Q12), 15.1, appendix); the appendix's
@@ -3988,9 +3988,9 @@ introduction's citation of this ADR, so requirements 1-13 keep their text.
 Tests at this revision: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed
 and 2 skipped.
 
-**The acceptance (2026-12-07).** `milestone/m3` merged in at fbf823b, with no conflict: it
+**The acceptance (2026-12-07).** `milestone/m3` merged in at 7de17bb, with no conflict: it
 changed only CLAUDE.md's precision rule and PROGRESS.md (open question 23), so `core/`,
-`bench/` and DESIGN.md are bd14aaf's and every line cited here holds. Your answer to Q12,
+`bench/` and DESIGN.md are 0e3cfa9's and every line cited here holds. Your answer to Q12,
 "and i accept q12", accepted the ADR, and you decided the audio path in double the same day.
 This revision ran nothing new, and it was meant to change nothing you accepted beyond what the
 precision decision requires; the two checks below found two such changes, both since undone:
@@ -4005,15 +4005,15 @@ precision decision (header, 1.2, 1.3 row 14, 1.4, 2.1, section 3, 3.4, 6.1-6.4, 
 P1 and P5, 10, risk 20, 13, 15.1, 15.2 row 8, requirement 8); adds 9.4's rows for DESIGN.md's
 float lines; and applies 9.4 to DESIGN.md in the same commit, every row but L529-536's, which
 gives no table text (9.4; the first check below took L523's out again). CLAUDE.md is left as
-fbf823b set it: its text for Q3 is yours to apply.
+7de17bb set it: its text for Q3 is yours to apply.
 Tests on the merged tree: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed
 and 2 skipped.
 
-**The acceptance checked (2026-12-07).** A check of the acceptance commit (2cdbcc4) against
-the ADR you accepted (6d17f32), PROGRESS.md's open question 23, CLAUDE.md, the precision
+**The acceptance checked (2026-12-07).** A check of the acceptance commit (7e95e23) against
+the ADR you accepted (4301e46), PROGRESS.md's open question 23, CLAUDE.md, the precision
 report and the code raised six issues (1 major, 5 minor); all are fixed here. It ran nothing
-new. It rebuilt DESIGN.md from fbf823b by applying 9.4's rows and found the result equal to
-2cdbcc4's, so the acceptance changed nothing else there, and the rows approved at 6d17f32
+new. It rebuilt DESIGN.md from 7de17bb by applying 9.4's rows and found the result equal to
+7e95e23's, so the acceptance changed nothing else there, and the rows approved at 4301e46
 went in word for word.
 
 | # | Severity | Issue | Fix | Where |
@@ -4022,22 +4022,22 @@ went in word for word.
 | 2 | minor | The other four precision rows (L77, L543, L633, L724) went into DESIGN.md with text the ADR you accepted did not hold. They restate your decision (L724 copies CLAUDE.md word for word), but 9.4 said every row went in "as written" without saying that their wording still needed your OK, and PROGRESS.md listed them among 9.4's texts | 9.4, section 13 and PROGRESS.md list the five rows as waiting for your OK, beside the budget table's text; the four stay applied, and a change you make goes into DESIGN.md as you approve it | header, 1.4, 9.4, 13; PROGRESS.md |
 | 3 | minor | 1.4 listed CLAUDE.md's "Audio path" rule as amended, but its text is yours to apply (9.4, Q3, 13) and the acceptance left CLAUDE.md unchanged, so CLAUDE.md's line and DESIGN.md L723 still say "no ... syscalls", which L541 now qualifies; and G3 said DESIGN.md took 9.4's texts with no exception, though L529-536's was not applied | 1.4's row says CLAUDE.md's text is yours to apply and was unchanged at acceptance; G3 names the rows not applied; 9.4 notes the gap until you apply that text | 1.4, 9.1 (G3), 9.4 |
 | 4 | minor | 9.4 said a row's "adds" words were inserted where they continue the line; in L542 they also replace "; CI runs RealtimeSanitizer." | 9.4 says so | 9.4 |
-| 5 | minor | The switch to double (the default build and presets, the float configuration kept as a non-default option, the benchmark baseline re-measured) was filed under P1, whose row does not hold it, while `m3/double` makes it now without waiting for A6 (d79230c, 41713ad); and 2.1, section 3 and risk 20 described it as done, though at 2cdbcc4 `core/include/bdsm/config.hpp` still makes `sample_t` float unless `BDSM_DOUBLE` is set | The switch named as `m3/double`'s work, landing before P1 (9.1, 13, PROGRESS.md's Next); 1.2, 2.1, section 3 and risk 20 word it as decided: the float build the plugin's until the switch lands, non-default after it | 1.2, 2.1, 3, 9.1, risk 20, 13; PROGRESS.md |
+| 5 | minor | The switch to double (the default build and presets, the float configuration kept as a non-default option, the benchmark baseline re-measured) was filed under P1, whose row does not hold it, while `m3/double` makes it now without waiting for A6 (30071e3, dfe0f34); and 2.1, section 3 and risk 20 described it as done, though at 7e95e23 `core/include/bdsm/config.hpp` still makes `sample_t` float unless `BDSM_DOUBLE` is set | The switch named as `m3/double`'s work, landing before P1 (9.1, 13, PROGRESS.md's Next); 1.2, 2.1, section 3 and risk 20 word it as decided: the float build the plugin's until the switch lands, non-default after it | 1.2, 2.1, 3, 9.1, risk 20, 13; PROGRESS.md |
 | 6 | minor | P5 gained "A6 for the string kernels", a change to the order Q2 approved ("G3, alongside P3-P4") that neither your decision nor open question 23 makes; 6.2 credited it to the precision study, whose 4, item 2, says "Write the kernels for double from the start"; and this section's record of the acceptance said it changed no proposal beyond what the precision decision requires | The dependency dropped: P5 on G3, alongside P3-P4, as approved, with the string kernels written for double from the start (6.2); the acceptance's record corrected | 1.2, 6.2, 9.1 (P5), risk 20, 13, 14; PROGRESS.md |
 
 Tests at this revision: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed
 and 2 skipped.
 
-**The acceptance checked again (2026-12-07).** A second check read the acceptance (2cdbcc4)
-and the first check's fixes (02493d1) against the ADR you accepted (6d17f32), rebuilt
-DESIGN.md from fbf823b by applying 9.4's rows (equal to 02493d1's file) and re-ran the tests.
+**The acceptance checked again (2026-12-07).** A second check read the acceptance (7e95e23)
+and the first check's fixes (03258d5) against the ADR you accepted (4301e46), rebuilt
+DESIGN.md from 7de17bb by applying 9.4's rows (equal to 03258d5's file) and re-ran the tests.
 It raised one issue (minor), fixed here. Nothing new was measured: the fix quotes the
-precision report's 6, `tests/embedded/firmware_smoke.cpp` at fbf823b and on `m3/double`, and
-`m3/double`'s PROGRESS.md at 0c49039.
+precision report's 6, `tests/embedded/firmware_smoke.cpp` at 7de17bb and on `m3/double`, and
+`m3/double`'s PROGRESS.md at ae286ee.
 
 | # | Severity | Issue | Fix | Where |
 | --- | --- | --- | --- | --- |
-| 1 | minor | The acceptance undid the fix of the fourth round's issue 13 with no decision behind it, and the first check left it so. At 6d17f32, 2.1 and risk 20 said that with a double decision the float rows, judged against the double build, apply only to a target that keeps float, "since the embedded build's precision is a per-target choice (the report's 6)". At 02493d1, 2.1, its Reference row, risk 20 and PROGRESS.md limited them to the non-default float configuration, and risk 20 said again that the float build "is no longer the one that ships", the claim that fix corrected. The Cortex-M7's precision was named nowhere, though nothing settled it: your words were "the whole path in double", the precision report calls the embedded build's precision "a per-target choice", the firmware smoke instantiates `StringKey<float>` at fbf823b and on `m3/double`, and `m3/double`'s PROGRESS.md (0c49039) leaves it open. Meanwhile L77 and L633 went into DESIGN.md with no embedded exception, presented in 13 as rows that restate your decision; and this section's record of the acceptance gave P5's wait as its only change beyond the decision | 2.1, its Reference row and risk 20: the float rows, judged against the double build, apply only to the non-default float configuration and to any target that keeps float, the embedded build's precision being a per-target choice (the report's 6); risk 20 resolved for the default build and the plugin's, with the float builds what remains. 9.4 and 13 tell you that L77's and L633's text as applied makes the Cortex-M7 build double too: your OK confirms that, or keeps the M7's precision a per-target choice, with that qualifier in both lines. The record of the acceptance names both changes beyond the decision, and the three added rows that went beyond it (L523's text; L77's and L633's reach to the M7) | header, 1.4, 2.1, 9.4, risk 20, 13, 14; PROGRESS.md |
+| 1 | minor | The acceptance undid the fix of the fourth round's issue 13 with no decision behind it, and the first check left it so. At 4301e46, 2.1 and risk 20 said that with a double decision the float rows, judged against the double build, apply only to a target that keeps float, "since the embedded build's precision is a per-target choice (the report's 6)". At 03258d5, 2.1, its Reference row, risk 20 and PROGRESS.md limited them to the non-default float configuration, and risk 20 said again that the float build "is no longer the one that ships", the claim that fix corrected. The Cortex-M7's precision was named nowhere, though nothing settled it: your words were "the whole path in double", the precision report calls the embedded build's precision "a per-target choice", the firmware smoke instantiates `StringKey<float>` at 7de17bb and on `m3/double`, and `m3/double`'s PROGRESS.md (ae286ee) leaves it open. Meanwhile L77 and L633 went into DESIGN.md with no embedded exception, presented in 13 as rows that restate your decision; and this section's record of the acceptance gave P5's wait as its only change beyond the decision | 2.1, its Reference row and risk 20: the float rows, judged against the double build, apply only to the non-default float configuration and to any target that keeps float, the embedded build's precision being a per-target choice (the report's 6); risk 20 resolved for the default build and the plugin's, with the float builds what remains. 9.4 and 13 tell you that L77's and L633's text as applied makes the Cortex-M7 build double too: your OK confirms that, or keeps the M7's precision a per-target choice, with that qualifier in both lines. The record of the acceptance names both changes beyond the decision, and the three added rows that went beyond it (L523's text; L77's and L633's reach to the M7) | header, 1.4, 2.1, 9.4, risk 20, 13, 14; PROGRESS.md |
 
 Also brought in line, where the acceptance had limited float the same way: 6.2 (the float
 types stay for the float configuration and for any target that keeps float), 15.2 row 8 and
@@ -4051,7 +4051,7 @@ and 2 skipped.
 **Your OK (2026-12-07).** Section 13 records your answer on the four items that waited for it;
 DESIGN.md (L77, L523, L633, L723) and CLAUDE.md now carry their text, and the header, 1.4,
 2.1, 9.1, 9.4, risk 20 and 13 no longer call them pending. Only the budget table's text still
-waits, for A8. Tests at this revision (from `milestone/m3` at ab035f8): `ctest --preset dev`
+waits, for A8. Tests at this revision (from `milestone/m3` at 2b95c0a): `ctest --preset dev`
 349 of 349 passed, `uv run pytest` 535 passed and 2 skipped.
 
 ---
@@ -4074,9 +4074,9 @@ section 8 lists what that physics asks of the parallel design, and its 8.9 conde
 the 13 requirements below, in its order.
 The requirements' text follows revision 12's 8.9 (with 8.4, 8.5 and 8.7). Revisions 7, 8, 11
 and 12 each moved 8.9's introduction's citation of this ADR to this ADR's head at the time: from
-d53ed75, which revision 6 cited, to 0d77ff0 (revision 7), adc4f93 (revision 8), 999a7db
-(revision 11, which also moved section 8's introduction there from 84ca03a, so that both cite
-one commit) and this revision (revision 12); revisions 9 and 10 kept adc4f93. Apart from those
+758ee2c, which revision 6 cited, to daa7bf7 (revision 7), 9234a6c (revision 8), 1909734
+(revision 11, which also moved section 8's introduction there from 63f85a2, so that both cite
+one commit) and this revision (revision 12); revisions 9 and 10 kept 9234a6c. Apart from those
 citations, in 8.9 revision 7 corrected two labels (requirement 4's bass string by model,
 requirement 7's working set by table), revision 8 changed only requirement 8's note on the
 precision study (reported, your decision then pending), revision 9 only requirement 9 (a morph's
@@ -4503,17 +4503,17 @@ its two checks ran nothing either (their rows below, the checks' last).
 | Section | Files |
 | --- | --- |
 | 2.1, 2.2, 2.4 | `threads/out/identity_*_strong.txt`, `fpcr_check.txt`; `math/outputs/H_check*`, `ENV.txt`; `host/data/bitid_test_run2.txt`, `host/src/executor_proto/`; `review-correctness/out/`; `apply-review/out/level1.txt`, `s3contact.txt`, `s3scene.txt`, `s2ext.txt`, `p2skip.txt` |
-| 3.2-3.5 | `profile/INDEX.txt`, `phase_table.txt`, `phase_runs_clean.json`, `amdahl_final.txt`, `balance_typical.txt`, `rows_typical.txt`, `profiles/`, `bench_rounds1/summary.txt`, `bench_control_rate.txt`, `block_runs.txt`, `scaling_runs*.txt`, `harness/`, `scripts/`; `apply-review/out/estimates.txt`, `src/estimates.py`; A6: `m3/substep`'s PROGRESS.md at 2401d3d (6766919's `BM_TopChordFF` table; the merge size from `git diff --shortstat 2400ccf m3/substep`); the typical scene's board: `bench/bench_dampers.cpp` at `milestone/m3` |
+| 3.2-3.5 | `profile/INDEX.txt`, `phase_table.txt`, `phase_runs_clean.json`, `amdahl_final.txt`, `balance_typical.txt`, `rows_typical.txt`, `profiles/`, `bench_rounds1/summary.txt`, `bench_control_rate.txt`, `block_runs.txt`, `scaling_runs*.txt`, `harness/`, `scripts/`; `apply-review/out/estimates.txt`, `src/estimates.py`; A6: `m3/substep`'s PROGRESS.md at 7236f34 (068a968's `BM_TopChordFF` table; the merge size from `git diff --shortstat 77ccadf m3/substep`); the typical scene's board: `bench/bench_dampers.cpp` at `milestone/m3` |
 | 3.6 | `threads/src/cluster_step_par.diff`, `cluster_par2_block.hpp`, `threads/out/tput_v2_table.txt`, `parts_balance.txt`, `size_scaling_table.txt`, `profile_2.txt`; `math/proto/par_proto.cpp`, `math/outputs/H_time_*`; `review-correctness/src/`, `out/s2emu_sweep*.txt`; `apply-review/out/s2emu_detuned.txt`, `s2ext.txt`; `review-rt/tsan/` |
 | 3.7, 5 | `threads/out/latency_matrix_table.txt`, `latency_long_block.txt`, `block_table.txt`, `block_timed_table.txt`, `wake_cost.txt`, `failsafe_T2_rtwg.txt`, `block_priority_B1024.txt`, `oversub_table.txt`, `rtsan_*.txt`, `disasm_calls.txt`, `threads/MACHINE.txt`; `math/outputs/H_sync*.txt`; `host/data/summary_all.txt`, `ecore_runs.txt`, `gang_compare_summary.txt`, `jobs_per_block_summary.txt`, `falseshare.txt`, `rtsan_probe_results.txt`, `juce_evidence.txt`, `sdk_live_env_evidence.txt`, `sources.txt`, `host/src/`; `review-rt/README.txt`, `rtsan_clang23_macos_interceptors.txt`; `apply-review/out/split_interval.txt`, `src/threads/` |
 | 4.1-4.10 | `math/outputs/contact_bench.out`, `contact_schur.out`, `multisample.out`, `balance.out`, `H_pipe.txt`; `math/proto/contact_bench.cpp`, `contact_schur.py`, `multisample.py`, `balance.py`, `contact_data.txt`; `apply-review/out/p2keep.txt`, `p2skip.txt`, `s2ext.txt` |
 | 6 | `simd/MANIFEST.txt`, `simd/results/` (`LOADS.txt`, `peak.txt`, `seg_bench_*`, `across_*`, `aosoa_*`, `board_*`, `radiate_r1.txt`, `perstring_r2.txt`, `padding.txt`, `ref1/`, `neonab1/`), `simd/prototypes/`, `simd/asm/`, `simd/x86/`, `simd/libs/`, `simd/profile/sample_typical.txt`; `apply-review/out/padding_rows.txt`, `across_rows.txt`, `level1.txt` |
 | 1.2, 3, 4.3, 4.4, 4.9, 6.7, 8, 10, 11 (the full board, ADR-0004) | `full-board/study/out/modes_summary.json`, `study/out/cost/engine_48000.txt`, `prof_48000.txt`; `full-board/revise/out/cost_main_48000.txt`, `cost_stream_48000.txt`, `cost_mindlin_48000_9265.txt`, `radiate.txt`, `radiate_r2.txt`, `closed_key_48000.txt`, `closed_wired_48000.txt`; `full-board/bridge/cost/out/tables.txt`, `scenes.txt`, `ticks.txt`, `memory.txt`; `full-board/fix2/out/derived2.txt`; `full-board/finish/out/derived.txt`; `full-board/check4/FINAL_CHECK.json`; `full-board/adr0004/out/derived_adr0004.txt` (L0 at 468 rows and its scenes); `artifacts/physics-roadmap/fix-r2/g4_costs.txt` (3.5's model with the full board); `artifacts/physics-roadmap/fix-r4/i1_scenes.txt` (the per-string scenes with L0, the residual, Mindlin's scaled count and the in-plane modes); `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` |
-| 15 | `artifacts/physics-roadmap/physics-roadmap.md` (revision 12: 8.1-8.9, and section 13 for what revisions 5-12 changed; revision 11 is `physics-roadmap_v11.md`, revision 10 `physics-roadmap_v10.md`, revision 9 `physics-roadmap_v9.md`, revision 8 `physics-roadmap_v8.md`, revision 7 `physics-roadmap_pre-r4.md`, revision 6 `physics-roadmap_v6.md`, revision 5 `physics-roadmap_v5.md`); `joint-r3/jr3_numbers.txt` §2 (requirement 6's `radiate` at Mindlin's counts); `artifacts/physics-roadmap/fix-r1/f5_costs.txt` §3 (a loud bass string's cost in the full and low-k models); `full-board/finish/out/derived.txt` 3. (the working set on the bare stand-in and the bridge's tables); `artifacts/physics-roadmap/fix-r4/i1_scenes.txt` (§1 the per-string M3 scenes, §3 M10, §5 working sets); `artifacts/physics-roadmap/fix-r3/h1_ports.txt`, `h2_string_work.txt`, `h4_lid_projection.txt`; `artifacts/physics-roadmap/fix-r2/g4_costs.txt`; `artifacts/physics-roadmap/fix-r1/f4_output_path.txt`; `artifacts/physics-roadmap/review-adversarial-r4/FINAL_CHECK.json`, `r4_checks.txt` (S7, the landing windows); `full-board/adr0004/out/derived_adr0004.txt`; `full-board/fix2/out/derived2.txt`; `full-board/study/out/cost/prof_48000.txt`; `full-board/bridge/cost/out/tables.txt`, `ticks.txt`, `raw/checks/host_bit_identity.txt`, `raw/checks/thread_invariance.txt`; DESIGN.md L283 at bd14aaf |
-| The joint review's third round (2.1, 3, 3.4, 4.6, 4.9, 6.7, 7.3, 8, 11, 13, 14) | `artifacts/m3-parallel/JOINT_REVIEW_R3.json` (the review); `joint-r3/INDEX.txt`, `jr3_numbers.py`, `jr3_numbers.txt` (§2 `radiate` at Mindlin's counts; §3 the board kernel's traffic against one cluster's L2); `apply-review/out/level1.txt`, `s3contact.txt` (2.1's table, each value's scene); `core/include/bdsm/junctions/contact.hpp` at bd14aaf (`elastic()`: the series switch at $10^{-4}$ of the mean compression, its $O((h/m)^4)$ truncation, `std::pow`; the Newton's log step, `std::log` and `std::exp`); `artifacts/precision/precision-report.md` (1, 2.3, 3, 4 and 5: the precision study and what double would change), `artifacts/precision/FINAL_CHECK.json` (issues 1 and 2), `artifacts/precision/check2/out/l2bw.txt` (one cluster's L2: 262-272 GB/s to 4 participants), `check2/out/board/board_tables.txt` (A in float and double); `full-board/finish/out/derived.txt` 3. and 8., `full-board/bridge/cost/out/memory.txt`, `tables.txt`; `m3/substep`'s PROGRESS.md at 2401d3d (A6's open item 3, dampers on sub-stepped keys) and PROGRESS.md at bd14aaf (your decision of 2026-12-06, physical dampers on every damped key) |
-| The joint review's fourth round (header, 1.2, 2.1, 3, 3.4, 6.7, 8, 10, 11, 13, 14, 15) | `artifacts/m3-parallel/JOINT_REVIEW_R4.json` (the review); `artifacts/physics-roadmap/physics-roadmap_v8.md` against `physics-roadmap_v9.md` (in section 8 revision 9 changed only 8.5, 8.7 and 8.9 item 9) and `physics-roadmap_v10.md` (revision 10, which leaves 8.1-8.5, 8.7, 8.8 and 8.9 as revision 9 has them); `artifacts/precision/cost/profile/out/estimates_fd.txt` and `estimates_fd_doublex.txt` (the chord after P2 on the workgroup, no-workgroup and calibrated sets), `artifacts/precision/cost/board/out/memory_fd.txt` (the per-sample working set in float and double, per string 16.04 MiB on the bare stand-in and 16.45 with the bridge's table, both marked over one cluster's L2), `artifacts/precision/fix1/out/board/board_tables.txt` (A in double on 4 and 8 participants, by sub-block sizing, with and without the string-like stream); `m3/substep`'s PROGRESS.md at 2401d3d (the three options' table: runs per contact step in float and in double); `core/include/bdsm/junctions/cluster.hpp` at bd14aaf (`ClusterAudit::parametric_work`, booked by a tick's commit in string order) |
+| 15 | `artifacts/physics-roadmap/physics-roadmap.md` (revision 12: 8.1-8.9, and section 13 for what revisions 5-12 changed; revision 11 is `physics-roadmap_v11.md`, revision 10 `physics-roadmap_v10.md`, revision 9 `physics-roadmap_v9.md`, revision 8 `physics-roadmap_v8.md`, revision 7 `physics-roadmap_pre-r4.md`, revision 6 `physics-roadmap_v6.md`, revision 5 `physics-roadmap_v5.md`); `joint-r3/jr3_numbers.txt` §2 (requirement 6's `radiate` at Mindlin's counts); `artifacts/physics-roadmap/fix-r1/f5_costs.txt` §3 (a loud bass string's cost in the full and low-k models); `full-board/finish/out/derived.txt` 3. (the working set on the bare stand-in and the bridge's tables); `artifacts/physics-roadmap/fix-r4/i1_scenes.txt` (§1 the per-string M3 scenes, §3 M10, §5 working sets); `artifacts/physics-roadmap/fix-r3/h1_ports.txt`, `h2_string_work.txt`, `h4_lid_projection.txt`; `artifacts/physics-roadmap/fix-r2/g4_costs.txt`; `artifacts/physics-roadmap/fix-r1/f4_output_path.txt`; `artifacts/physics-roadmap/review-adversarial-r4/FINAL_CHECK.json`, `r4_checks.txt` (S7, the landing windows); `full-board/adr0004/out/derived_adr0004.txt`; `full-board/fix2/out/derived2.txt`; `full-board/study/out/cost/prof_48000.txt`; `full-board/bridge/cost/out/tables.txt`, `ticks.txt`, `raw/checks/host_bit_identity.txt`, `raw/checks/thread_invariance.txt`; DESIGN.md L283 at 0e3cfa9 |
+| The joint review's third round (2.1, 3, 3.4, 4.6, 4.9, 6.7, 7.3, 8, 11, 13, 14) | `artifacts/m3-parallel/JOINT_REVIEW_R3.json` (the review); `joint-r3/INDEX.txt`, `jr3_numbers.py`, `jr3_numbers.txt` (§2 `radiate` at Mindlin's counts; §3 the board kernel's traffic against one cluster's L2); `apply-review/out/level1.txt`, `s3contact.txt` (2.1's table, each value's scene); `core/include/bdsm/junctions/contact.hpp` at 0e3cfa9 (`elastic()`: the series switch at $10^{-4}$ of the mean compression, its $O((h/m)^4)$ truncation, `std::pow`; the Newton's log step, `std::log` and `std::exp`); `artifacts/precision/precision-report.md` (1, 2.3, 3, 4 and 5: the precision study and what double would change), `artifacts/precision/FINAL_CHECK.json` (issues 1 and 2), `artifacts/precision/check2/out/l2bw.txt` (one cluster's L2: 262-272 GB/s to 4 participants), `check2/out/board/board_tables.txt` (A in float and double); `full-board/finish/out/derived.txt` 3. and 8., `full-board/bridge/cost/out/memory.txt`, `tables.txt`; `m3/substep`'s PROGRESS.md at 7236f34 (A6's open item 3, dampers on sub-stepped keys) and PROGRESS.md at 0e3cfa9 (your decision of 2026-12-06, physical dampers on every damped key) |
+| The joint review's fourth round (header, 1.2, 2.1, 3, 3.4, 6.7, 8, 10, 11, 13, 14, 15) | `artifacts/m3-parallel/JOINT_REVIEW_R4.json` (the review); `artifacts/physics-roadmap/physics-roadmap_v8.md` against `physics-roadmap_v9.md` (in section 8 revision 9 changed only 8.5, 8.7 and 8.9 item 9) and `physics-roadmap_v10.md` (revision 10, which leaves 8.1-8.5, 8.7, 8.8 and 8.9 as revision 9 has them); `artifacts/precision/cost/profile/out/estimates_fd.txt` and `estimates_fd_doublex.txt` (the chord after P2 on the workgroup, no-workgroup and calibrated sets), `artifacts/precision/cost/board/out/memory_fd.txt` (the per-sample working set in float and double, per string 16.04 MiB on the bare stand-in and 16.45 with the bridge's table, both marked over one cluster's L2), `artifacts/precision/fix1/out/board/board_tables.txt` (A in double on 4 and 8 participants, by sub-block sizing, with and without the string-like stream); `m3/substep`'s PROGRESS.md at 7236f34 (the three options' table: runs per contact step in float and in double); `core/include/bdsm/junctions/cluster.hpp` at 0e3cfa9 (`ClusterAudit::parametric_work`, booked by a tick's commit in string order) |
 | The fourth round's fixes, checked again (header, 1.2, 3, 6.7, 8, 10, 13, 14, 15) | `artifacts/physics-roadmap/physics-roadmap_v11.md` (revision 11) against `physics-roadmap_v10.md` (revision 10: in 8.9 revision 11 changes only requirement 7's unit and its introduction's citation; 8.7 and 7.4 give the morph's convention as Q16(b)'s, pending); `full-board/bridge/cost/out/memory.txt` and `full-board/finish/out/derived.txt` 3. ("MB = 2^20 bytes") and 8. (the weights, decimal); `artifacts/precision/cost/board/out/memory_fd.txt` ("MB = 2^20 bytes"; per string at 48 kHz the double board 12.88 MiB bare and 13.29 MiB with bound A's table, the host matrix 1.67 MiB, with the strings 16.04 and 16.45 MiB); `artifacts/precision/fix1/out/board/board_tables.txt` ("6335 KiB = 6.5 MB", "12670 KiB = 13.0 MB"); `sysctl hw.perflevel0.l2cachesize` (16,777,216 bytes) |
-| The fourth round's fixes, checked a third time (header, 3.1, 6.1, 6.7, 8, 10, 13 (Q12), 14, 15) | `simd/results/padding.txt` (19,584 slots padded to 8; "765 KB" per sample = 783,360 bytes = 765 KiB); `full-board/bridge/cost/py/memory.py` and `artifacts/precision/cost/board/src/memory_fd.py` (the strings counted as 765 × 1,024 bytes); `sysctl hw.perflevel0.l1dcachesize` (131,072 bytes); `joint-r3/jr3_numbers.txt` §3 (184 bytes per mode at 32 rows: 154 KiB per participant at 3,433 modes and 4 participants); ADR-0004 3's table (439 KB of float weights at 32 ports and 3,433 modes: about 107 KiB per participant at 4); the roadmap's 8.9 in `artifacts/physics-roadmap/physics-roadmap_v6.md` (citing d53ed75), `physics-roadmap_pre-r4.md` (0d77ff0), `physics-roadmap_v8.md`, `physics-roadmap_v9.md` and `physics-roadmap_v10.md` (adc4f93), `physics-roadmap_v11.md` (999a7db) and `physics-roadmap.md` (revision 12: this revision), each diffed against the one before |
-| The acceptance (header, 1.2, 1.3, 1.4, 2.1, 3, 3.4, 6.1-6.4, 6.7, 8, 9.1, 9.4, 10, risk 20, 13, 14, 15.2, 15.3 item 8, 15.4) | `artifacts/precision/precision-report.md` (1 and 2.3: the factors of section 3; 4, items 1, 2 and 5: the whole path in double, the kernels written for double, A6 in double; 5: what a double decision changes, the three-port kernel's 40 vector FP instructions per 4 modes and 1523 KiB per sample, strings across lanes not measured in double, each share about 382 KiB at 4 participants, and L523's tables); PROGRESS.md open question 23 at fbf823b (your decision, "the whole path in double", and the DESIGN.md lines it names); CLAUDE.md at fbf823b (the precision rule L724 copies); DESIGN.md at fbf823b, the same as at bd14aaf (every line 9.4 amends, checked before it was changed) |
-| The acceptance checked (header, 1.2, 1.4, 2.1, 3, 6.2, 9.1, 9.4, risk 20, 13, 14) | This ADR at 6d17f32, the text you accepted (9.1's P5 on "G3, alongside P3-P4"; no rows for L77, L523, L543, L633 or L724), against 2cdbcc4; DESIGN.md at fbf823b and at 2cdbcc4 (L523, L542); `artifacts/precision/precision-report.md` (4, item 2: "Write the kernels for double from the start"; 5: L523 is about stored inputs, not the audio path); PROGRESS.md open question 23 at fbf823b (the switch); `core/include/bdsm/config.hpp` and the top-level `CMakeLists.txt` at 2cdbcc4 (`sample_t` float unless `BDSM_DOUBLE`, which is off by default); `m3/double` at 6ded160 (d79230c and 41713ad: the switch, with double the default and `BDSM_FLOAT` selecting the float configuration); a search of `core/`, `bindings/`, `tools/`, `tests/`, `bench/`, `scripts/` and `plugin/` for `.bdsmt` (no code reads or writes it) |
-| The acceptance checked again (header, 1.4, 2.1, 6.2, 9.1, 9.4, risk 20, 13, 14, 15.2 row 8, 15.3 item 8) | This ADR at 6d17f32 (2.1 and risk 20: the float rows apply only to a target that keeps float, the embedded build's precision a per-target choice; added by the fix of the fourth round's issue 13, b3db5ee) against 2cdbcc4 and 02493d1; `artifacts/precision/precision-report.md` 6 (the Cortex-M7 build not measured; its preset names a double-precision FPU; "The core is a template, so the embedded build could keep float; that is a per-target choice"); `cmake/toolchains/arm-none-eabi-cortex-m7.cmake` (`-mfpu=fpv5-d16`); `tests/embedded/firmware_smoke.cpp` at fbf823b and on `m3/double` at 0c49039 (`bdsm::StringKey<float>`); `m3/double`'s PROGRESS.md at 0c49039 ("What is left": the embedded target's precision "a per-target choice that the study left open (its section 6), not decided here"); DESIGN.md at 02493d1 (L77 and L633 with no embedded exception; L551-552, the embedded build and its target); PROGRESS.md open question 17 (the M7 to be measured on hardware) and open question 23 at fbf823b |
+| The fourth round's fixes, checked a third time (header, 3.1, 6.1, 6.7, 8, 10, 13 (Q12), 14, 15) | `simd/results/padding.txt` (19,584 slots padded to 8; "765 KB" per sample = 783,360 bytes = 765 KiB); `full-board/bridge/cost/py/memory.py` and `artifacts/precision/cost/board/src/memory_fd.py` (the strings counted as 765 × 1,024 bytes); `sysctl hw.perflevel0.l1dcachesize` (131,072 bytes); `joint-r3/jr3_numbers.txt` §3 (184 bytes per mode at 32 rows: 154 KiB per participant at 3,433 modes and 4 participants); ADR-0004 3's table (439 KB of float weights at 32 ports and 3,433 modes: about 107 KiB per participant at 4); the roadmap's 8.9 in `artifacts/physics-roadmap/physics-roadmap_v6.md` (citing 758ee2c), `physics-roadmap_pre-r4.md` (daa7bf7), `physics-roadmap_v8.md`, `physics-roadmap_v9.md` and `physics-roadmap_v10.md` (9234a6c), `physics-roadmap_v11.md` (1909734) and `physics-roadmap.md` (revision 12: this revision), each diffed against the one before |
+| The acceptance (header, 1.2, 1.3, 1.4, 2.1, 3, 3.4, 6.1-6.4, 6.7, 8, 9.1, 9.4, 10, risk 20, 13, 14, 15.2, 15.3 item 8, 15.4) | `artifacts/precision/precision-report.md` (1 and 2.3: the factors of section 3; 4, items 1, 2 and 5: the whole path in double, the kernels written for double, A6 in double; 5: what a double decision changes, the three-port kernel's 40 vector FP instructions per 4 modes and 1523 KiB per sample, strings across lanes not measured in double, each share about 382 KiB at 4 participants, and L523's tables); PROGRESS.md open question 23 at 7de17bb (your decision, "the whole path in double", and the DESIGN.md lines it names); CLAUDE.md at 7de17bb (the precision rule L724 copies); DESIGN.md at 7de17bb, the same as at 0e3cfa9 (every line 9.4 amends, checked before it was changed) |
+| The acceptance checked (header, 1.2, 1.4, 2.1, 3, 6.2, 9.1, 9.4, risk 20, 13, 14) | This ADR at 4301e46, the text you accepted (9.1's P5 on "G3, alongside P3-P4"; no rows for L77, L523, L543, L633 or L724), against 7e95e23; DESIGN.md at 7de17bb and at 7e95e23 (L523, L542); `artifacts/precision/precision-report.md` (4, item 2: "Write the kernels for double from the start"; 5: L523 is about stored inputs, not the audio path); PROGRESS.md open question 23 at 7de17bb (the switch); `core/include/bdsm/config.hpp` and the top-level `CMakeLists.txt` at 7e95e23 (`sample_t` float unless `BDSM_DOUBLE`, which is off by default); `m3/double` at dc1d819 (30071e3 and dfe0f34: the switch, with double the default and `BDSM_FLOAT` selecting the float configuration); a search of `core/`, `bindings/`, `tools/`, `tests/`, `bench/`, `scripts/` and `plugin/` for `.bdsmt` (no code reads or writes it) |
+| The acceptance checked again (header, 1.4, 2.1, 6.2, 9.1, 9.4, risk 20, 13, 14, 15.2 row 8, 15.3 item 8) | This ADR at 4301e46 (2.1 and risk 20: the float rows apply only to a target that keeps float, the embedded build's precision a per-target choice; added by the fix of the fourth round's issue 13, c0196cc) against 7e95e23 and 03258d5; `artifacts/precision/precision-report.md` 6 (the Cortex-M7 build not measured; its preset names a double-precision FPU; "The core is a template, so the embedded build could keep float; that is a per-target choice"); `cmake/toolchains/arm-none-eabi-cortex-m7.cmake` (`-mfpu=fpv5-d16`); `tests/embedded/firmware_smoke.cpp` at 7de17bb and on `m3/double` at ae286ee (`bdsm::StringKey<float>`); `m3/double`'s PROGRESS.md at ae286ee ("What is left": the embedded target's precision "a per-target choice that the study left open (its section 6), not decided here"); DESIGN.md at 03258d5 (L77 and L633 with no embedded exception; L551-552, the embedded build and its target); PROGRESS.md open question 17 (the M7 to be measured on hardware) and open question 23 at 7de17bb |

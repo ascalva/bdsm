@@ -39,7 +39,7 @@ GATE = 0.05
 KINDS = ("steady", "strike", "contact", "block", "attack")  # what a job held; whole blocks
 PARTS = ("piano", "piano-worst", "piano-t19", "piano-phases")
 PARTS += ("scaling", "float", "worst", "joins", "phases", "costs")
-PAIRS = (("9256e23", "8cb1ff7"), ("06640ca", "178a588"))
+PAIRS = (("4c3ebbd", "fb5c595"), ("b94b6df", "0f00a98"))
 ARM = {
     "own": "the pool's own workgroup",
     "host": "the caller's workgroup",

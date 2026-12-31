@@ -65,9 +65,9 @@ shift 2
 
 # The pairs: each commit against its parent, and the entries it is to be judged on (read-tests.md 5.1's list for
 # the second; docs/PROGRESS.md, P3.3's open questions).
-PAIR_1="9256e23 8cb1ff7"
+PAIR_1="4c3ebbd fb5c595"
 PAIR_1_FILTER='^BM_PianoScaleTwoAxisWired<.*>/230/48/1$'
-PAIR_2="06640ca 178a588"
+PAIR_2="b94b6df 0f00a98"
 PAIR_2_FILTER='^(BM_DamperTypical/[02]|BM_PianoScaleTwoAxisWired<.*>/230/48/1|BM_PianoScaleCluster<.*>/230/48'
 PAIR_2_FILTER+='|BM_JunctionCluster<.*>/.*|BM_JunctionCluster32Proxy<.*>/.*|BM_BridgeKey<.*>/0|BM_StringKey/3/0'
 PAIR_2_FILTER+='|BM_TopChordFF/(5|8|10)/1/.*|BM_DampedSubsteppedKey/(60/2/0|60/2/2|84/4/3)|BM_DamperRelease/0'

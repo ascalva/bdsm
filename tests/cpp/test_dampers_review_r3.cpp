@@ -1,6 +1,6 @@
 // ADR-0002 step A3 (dampers): review round 3's probes, kept in the suite because they catch
 // mutants the main tests missed.
-// Verification probes for ADR-0002 step A3 (bdd7ca2): what the suite
+// Verification probes for ADR-0002 step A3 (ddb2c15): what the suite
 // does not exercise.
 //   1. A layout run's unaudited step (the fused 2-port kernel for a string whose only interior
 //      port is its damper, the two-pass 3-port form for hammer + damper) against the per-bank

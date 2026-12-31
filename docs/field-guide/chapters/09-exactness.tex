@@ -1591,14 +1591,14 @@ design itself. Figure~\ref{fig:exa-status} shows how far the parts of the steps 
 \centering\small
 \begin{tabularx}{\linewidth}{@{}lXp{4.1cm}@{}}
 \toprule
-Step & What it builds & State at 328b571 \\
+Step & What it builds & State at 0c03fb7 \\
 \midrule
 G3 & ADR-0003 accepted & done, 2026-12-07 \\
-A6 & top-octave sub-stepping, with physical dampers on its sub-stepped keys & merged, 5e552aa (PR~\#2) \\
+A6 & top-octave sub-stepping, with physical dampers on its sub-stepped keys & merged, 8ebbf03 (PR~\#2) \\
 P1 & the exactness and measurement harness: \code{ReferenceCluster}, T21's sweep and mutants, S2's
 order emulated serially, the interleaving executor, per-thread system-call checks, TSan,
 benchmarks and measurement in double on a quiet machine, the accuracy gate and its double-double
-reference & P1.1a merged (07938b4, PR~\#3); P1.1b on a branch, parked; P1.2--P1.6 designed \\
+reference & P1.1a merged (83d7dd8, PR~\#3); P1.1b on a branch, parked; P1.2--P1.6 designed \\
 P2 & the serial path made smaller, exactly (live set, resting hammers, reused start flows) & designed \\
 P3 & executor, job protocol, serial executor, wait policies, hooks, rows and LPT, units of several
 kinds, several clusters per job, S1, the test pool, T21 at 1--8 participants & P3.1, P3.2, P3.3 and
@@ -1612,7 +1612,7 @@ A4, A5, A7--A9 & sleep, the piano builder, bindings and bdsmrender, budgets and 
 plugin in Live & designed \\
 \bottomrule
 \end{tabularx}
-\caption{The steps of the parallel engine in milestone M3, together with those of the piano on which they depend, and their state at commit 328b571.
+\caption{The steps of the parallel engine in milestone M3, together with those of the piano on which they depend, and their state at commit 0c03fb7.
 The critical path of the original plan is A6, P1, P3, A4, A5, A7, then A8 and A9, with the full board in place before A8, while P2, P4, P5 and P6
 run alongside. Since 11 December 2026 P5 and P3 run before most of P1.}
 \label{tab:exa-steps}
@@ -1626,7 +1626,7 @@ run alongside. Since 11 December 2026 P5 and P3 run before most of P1.}
   dg/.style={draw=designc, fill=designc!5, text width=1.32cm, minimum height=0.82cm, align=center, font=\tiny, inner sep=1.5pt}]
   \foreach \y/\t in {0/P1, -1/P2, -2/P3, -3/P4, -4/P5, -5/P6}
     \node[anchor=east, font=\small\bfseries] at (-0.15,\y) {\t};
-  \node[bt] at (0.75,0) {1.1a checks\\07938b4};
+  \node[bt] at (0.75,0) {1.1a checks\\83d7dd8};
   \node[dg] at (2.4,0) {1.1b dd type\\(on a branch)};
   \node[dg] at (4.05,0) {1.2 Reference-\\Cluster};
   \node[dg] at (5.7,0) {1.3 S2 order,\\emulated};
@@ -1635,26 +1635,26 @@ run alongside. Since 11 December 2026 P5 and P3 run before most of P1.}
   \node[dg] at (10.65,0) {1.6a dd build};
   \node[dg] at (12.3,0) {1.6b accuracy\\gate};
   \node[dg] at (0.75,-1) {live set,\\exact skips};
-  \node[bt] at (0.75,-2) {3.1 harness\\aaa1f50};
-  \node[bt] at (2.4,-2) {3.2 protocol\\90fec46};
-  \node[bt] at (4.05,-2) {3.3 S1 on rows\\224bb9d};
-  \node[bt] at (5.7,-2) {3.5 range\\kernels 86f4814};
+  \node[bt] at (0.75,-2) {3.1 harness\\327e57c};
+  \node[bt] at (2.4,-2) {3.2 protocol\\775d617};
+  \node[bt] at (4.05,-2) {3.3 S1 on rows\\41c9bad};
+  \node[bt] at (5.7,-2) {3.5 range\\kernels ccf96be};
   \node[ip] at (7.35,-2) {3.4 board L0,\\A6 groups, trailing};
   \node[dg] at (9.0,-2) {3.5 clusters,\\kinds, ranges};
   \node[dg] at (10.65,-2) {3.6 exit:\\threaded contacts};
   \node[dg] at (0.75,-3) {S2, placement,\\choices};
-  \node[bt] at (0.75,-4) {5a layer\\190be64};
-  \node[bt] at (2.4,-4) {5b layout\\b3aa86e};
-  \node[bt] at (4.05,-4) {5b follow-up\\38ca162};
-  \node[bt] at (0.75,-5) {6.0 macOS 11\\5a48ae3};
-  \node[bt] at (2.4,-5) {6.1 block pool\\a14b247};
+  \node[bt] at (0.75,-4) {5a layer\\7d93a24};
+  \node[bt] at (2.4,-4) {5b layout\\677f8d3};
+  \node[bt] at (4.05,-4) {5b follow-up\\c8ecb8a};
+  \node[bt] at (0.75,-5) {6.0 macOS 11\\4045afb};
+  \node[bt] at (2.4,-5) {6.1 block pool\\ca97b8a};
   \node[ip] at (4.05,-5) {6.2 real-time\\pool};
   \node[dg] at (5.7,-5) {6.3--6.8};
   \node[bt, text width=1.0cm, minimum height=0.45cm] at (2.0,-6.1) {built};
   \node[ip, text width=1.0cm, minimum height=0.45cm] at (4.0,-6.1) {in progress};
   \node[dg, text width=1.0cm, minimum height=0.45cm] at (6.0,-6.1) {designed};
 \end{tikzpicture}
-\caption{The parts of the steps P1 to P6 at commit 328b571, on 21 December 2026. Each part that has been built is shown with its merge commit. The
+\caption{The parts of the steps P1 to P6 at commit 0c03fb7, on 21 December 2026. Each part that has been built is shown with its merge commit. The
 parts in progress are being built on branches of their own.}
 \label{fig:exa-status}
 \end{figure}
@@ -1713,7 +1713,7 @@ shortened before more threads can help. How the threads are woken, how they clai
 % ---------------------------------------------------------------------------------------------------
 \begin{notes}
 The chapter follows ADR-0003, ``Parallel engine: multi-core and SIMD from the math up'', accepted on 7 December 2026, through its sections 1 to 4, 6, 9, 10, 12 and 15.
-The rule that a cluster contains no unit delay is DESIGN.md's and is worked out in ADR-0001. The code described is that of \code{main} at commit 328b571, of 21 December
+The rule that a cluster contains no unit delay is DESIGN.md's and is worked out in ADR-0001. The code described is that of \code{main} at commit 0c03fb7, of 21 December
 2026 \cite{bdsm}, and the work belongs to milestone M3, ``Piano v0''.
 
 \emph{The need for several cores} (Section~\ref{sec:exa-budget}). The targets of 25\% and 70\% are in the budget table of DESIGN.md, which asks for their revision after the
@@ -1745,7 +1745,7 @@ to be added with step P3.4. That each operation of the kernels rounds once is st
 
 \emph{The sign of a zero} (Section~\ref{sec:exa-zeros}). The port-range unit that skips the padding is the mutant M23 of the plan for P3. The four-slot padding and the negated coefficients
 belong to step P5b and are described in ADR-0003, section 6.3, as amended on 13 December 2026, when they were also approved as changes of Level~1. The two zeros of \code{std::fmin} appeared
-under GCC~14 in the first run of continuous integration for P3.3 (pull request 19, at 3ef3453, on 21 December 2026). The entry on P3.3 in PROGRESS.md describes the case under ``CI's first
+under GCC~14 in the first run of continuous integration for P3.3 (pull request 19, at 8660198, on 21 December 2026). The entry on P3.3 in PROGRESS.md describes the case under ``CI's first
 run'', including the minimal copy tried on Compiler Explorer, and lists the \code{std::fmax} sites among the things to watch.
 
 \emph{The cost of one sample} (Section~\ref{sec:exa-start}). The measurements are in ADR-0003, section 3: the phases in 3.2, the independent and the serial work in 3.3, the contact solve in 3.4,
@@ -1764,18 +1764,18 @@ question Q11 of ADR-0002. The division of the law evaluations, to be measured in
 strings is step A4. Ticks and inputs are treated in section 4.8, the output path in 4.9 and the forms over several samples in 4.10. The rule against drift that these would break is in ADR-0001,
 section 3.4.
 
-\emph{The first schedule as built} (Section~\ref{sec:exa-s1}). The job path is step P3.3, merged as 224bb9d (pull request 19), in the vocabulary of ADR-0003, section 5.2. The two refinements that it
+\emph{The first schedule as built} (Section~\ref{sec:exa-s1}). The job path is step P3.3, merged as 41c9bad (pull request 19), in the vocabulary of ADR-0003, section 5.2. The two refinements that it
 leaves out are question 4(f) of the plan for P3, approved on 18 December 2026; the first belongs to step P4 and the second needs step P2. The trailing output units come with step P3.4. That workers take
 over the caller's floating-point control is rule R9 of the protocol, and that the arithmetic does not depend on the wait policy is item 7 of ADR-0003, section 2.4. The results of Leg~A, the mutants and
 the reviews are in the entry on P3.3 in PROGRESS.md, and \file{core/include/bdsm/junctions/cluster_job.hpp} gives the reasons why the bits agree under ``Why the bits are step()'s''. The ranges of
-Section~\ref{sec:exa-ranges} answer requirements 1 and 4 of section 15. The range kernels belong to step P3.5 and were merged as 86f4814 (pull request 18), with an entry of their own in PROGRESS.md; the
+Section~\ref{sec:exa-ranges} answer requirements 1 and 4 of section 15. The range kernels belong to step P3.5 and were merged as ccf96be (pull request 18), with an entry of their own in PROGRESS.md; the
 units of the board are step P3.4.
 
 \emph{Vector instructions} (Section~\ref{sec:exa-simd}). The standard is in ADR-0003, section 2.5, and the rest in section 6: the limits of the kernels in 6.1, the changes of layout in 6.3, strings side
 by side in 6.4 and the combination with threads in 6.7. The changes that wait for the gate were approved on that condition as
-questions Q8(a), Q8(b) and Q9. The layer and the kernels for double precision were built in step P5a (190be64) and the changes of the
-layout in step P5b (b3aa86e), first those of Level~0 and then the two that change signs of zeros. The entries on these steps in
-PROGRESS.md give the factors 0.744, 0.985 and 0.980, and open question 29 the factor 0.711. A follow-up to P5b (38ca162) wrote the
+questions Q8(a), Q8(b) and Q9. The layer and the kernels for double precision were built in step P5a (7d93a24) and the changes of the
+layout in step P5b (677f8d3), first those of Level~0 and then the two that change signs of zeros. The entries on these steps in
+PROGRESS.md give the factors 0.744, 0.985 and 0.980, and open question 29 the factor 0.711. A follow-up to P5b (c8ecb8a) wrote the
 passes of the sub-stepped keys that are not being struck with the layer as well.
 
 \emph{Measured and expected cost} (Section~\ref{sec:exa-costs}). The session of record is to follow step P3.6 and to precede P4. Its
@@ -1795,7 +1795,7 @@ is divided in \file{artifacts/m3/p3/P3-plan.md}, a file that is not under versio
 path until step P1.2, in departure from the single code path of ADR-0003, section 4.3. Question 4(a) allows the units of sub-stepped groups, which section 4.6 had given to the owners of the rows, and
 question 4(b), with the count corrected in the second review (follow-up B), gives the number of joins on the complete piano. Since 19
 December 2026 each part has been developed on a short-lived branch and merged when its checks had passed. The finished parts of P3 were
-merged as aaa1f50 (P3.1, pull request 9), 90fec46 (P3.2, pull request 10), 224bb9d (P3.3) and 86f4814 (the range kernels). The first runs of
+merged as 327e57c (P3.1, pull request 9), 775d617 (P3.2, pull request 10), 41c9bad (P3.3) and ccf96be (the range kernels). The first runs of
 P3.3 in continuous integration called for five corrections, which concerned the function effects of Apple's clang~17, the sign of a zero under
 GCC, the coverage of T21 on machines with few cores, the memory needed to compile the tests with AddressSanitizer, and a bound in a test of the
 block pool that had counted blocks where it should have allowed time.

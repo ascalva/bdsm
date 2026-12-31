@@ -9,7 +9,7 @@
 //     audited or not, from random, signed-zero, subnormal and non-finite states and tables, with
 //     IEEE subnormals and under flush-to-zero, in double and in float. A pass writes q and v of its
 //     modes and no other element of the blocks.
-//   - Against a frozen copy of the code they replaced (legacy_substep_idle.hpp, 947a227's), on
+//   - Against a frozen copy of the code they replaced (legacy_substep_idle.hpp, 0fd9e5c's), on
 //     both addressings, bit for bit: Level 0 (ADR-0003 2.1).
 //   - Each pass against its reference-type instantiation (Ref: simd::ref lanes), bit for bit.
 //   - In the cluster: A6 groups whose strings are StringLayout segments (in blocks) against the same

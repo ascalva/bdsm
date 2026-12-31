@@ -208,7 +208,7 @@ continuous integration without JUCE, the framework on which the plugin is built.
   function} (co.north);
 \end{tikzpicture}
 \caption{The three layers. The core describes the jobs, \texttt{pools/} contains the machinery of the threads,
-and the front ends own the pools. The tags give the status at commit 328b571.}
+and the front ends own the pools. The tags give the status at commit 0c03fb7.}
 \label{fig:pool-layers}
 \end{figure}
 
@@ -1002,7 +1002,7 @@ spinning policy with more participants than cores.
 \centering\small
 \begin{tabularx}{\linewidth}{@{}lccXX@{}}
 \toprule
-Policy & serial & real time & Waits by & Run by, at 328b571 \\
+Policy & serial & real time & Waits by & Run by, at 0c03fb7 \\
 \midrule
 \code{SpinWait} & no & yes & spinning (\code{cpu_relax}) & the tests' harnesses and pools,
 \code{BlockPool<SpinWait>} in the tests, the job benchmark \built \\
@@ -1727,7 +1727,7 @@ two parks that blocked was 99.9--106.7~ms, against a bound of 250~ms.
 The six mutants of the pool, W1 to W6, are each caught. They wake without looking at the sleeper count,
 read the count before storing the word, quiesce without a floor, never rest, publish a smaller cap, and
 let a dead pool wait or join. ThreadSanitizer ($P = 1$--8) gave 0 reports and RealtimeSanitizer none (at
-9f75574).
+c4bd02b).
 \end{howchecked}
 
 % ===================================================================================================
@@ -1973,14 +1973,14 @@ them tests and tools; the step that built the block pool alone added 8\,271.
   st/.style={draw, rounded corners=2pt, align=center, text width=2.55cm, minimum height=1.15cm,
     inner sep=2pt},
   done/.style={st, draw=builtc, fill=builtc!12}, todo/.style={st, draw=designc, fill=designc!8}]
-\node[done] (p60) at (0,0) {\textbf{P6.0} macOS 11 target\\ 5a48ae3, PR \#16};
-\node[done] (p61) at (3.15,0) {\textbf{P6.1} block pool, offline pool\\ a14b247, PR \#20};
+\node[done] (p60) at (0,0) {\textbf{P6.0} macOS 11 target\\ 4045afb, PR \#16};
+\node[done] (p61) at (3.15,0) {\textbf{P6.1} block pool, offline pool\\ ca97b8a, PR \#20};
 \node[todo] (p62) at (6.3,0) {\textbf{P6.2} real-time pool, \texttt{TimedSpin}, records, stall
   detector};
 \node[todo] (p63) at (9.45,0.85) {\textbf{P6.3} macOS workgroups};
 \node[todo] (p64) at (9.45,-0.85) {\textbf{P6.4} facade, StubPiano's job};
 \node[todo] (p65) at (12.6,0) {\textbf{P6.5} the plugin's pool};
-\node[done] (p33) at (3.15,-2.6) {\textbf{P3.3} the cluster's job\\ 224bb9d, PR \#19};
+\node[done] (p33) at (3.15,-2.6) {\textbf{P3.3} the cluster's job\\ 41c9bad, PR \#19};
 \node[todo] (p66) at (6.3,-2.6) {\textbf{P6.6} bdsmcore \texttt{threads=}, bdsmrender
   \texttt{-{}-threads}};
 \node[todo] (p67) at (9.45,-2.6) {\textbf{P6.7} measurements, two overnight sessions};
@@ -1997,7 +1997,7 @@ them tests and tools; the step that built the block pool alone added 8\,271.
 \draw[->] (p67) -- (p68);
 \end{tikzpicture}
 \caption{The steps of the plan for the pools, and what each of them waits for. Green steps had been merged into
-\texttt{main} by commit 328b571. Blue steps are designed but not built; P6.2 was in progress on its own
+\texttt{main} by commit 0c03fb7. Blue steps are designed but not built; P6.2 was in progress on its own
 branch on 21 December 2026. The measurements of P6.7 are made as each step is completed. P6.8 can run
 after P6.5 and is closed after P6.6 and P6.7.}
 \label{fig:pool-p6}
@@ -2109,7 +2109,7 @@ followed by a checker of the pool's report; the plugin's RealtimeSanitizer harne
 \bottomrule
 \end{tabularx}
 \caption{Steps P6.3 to P6.8 as the plan of 20 December 2026 designs them. None of them is built at commit
-328b571.}
+0c03fb7.}
 \label{tab:pool-p6}
 \end{table}
 
@@ -2168,7 +2168,7 @@ Budgets' values & \planned & A8 \\
 Self-timed workers, a sentinel & \research & ADR-0003 Q3 \\
 \bottomrule
 \end{tabularx}
-\caption{The mechanisms of this chapter and their status at commit 328b571. The last column gives the step of
+\caption{The mechanisms of this chapter and their status at commit 0c03fb7. The last column gives the step of
 the plan, or the question of the decision record, to which each belongs.}
 \label{tab:pool-status}
 \end{table}
@@ -2177,7 +2177,7 @@ the plan, or the question of the decision record, to which each belongs.}
 The parallel engine is specified in ADR-0003, accepted on 7 December 2026; its section 5, ``Threading
 model'', is the source of most of this chapter, together with two notes that amend it, on the job
 protocol (19 December 2026) and on the pools (20 December 2026; Table~\ref{tab:pool-p6} calls it the P6
-note). The code described is that of \code{main} at commit 328b571 of 21 December 2026~\cite{bdsm}.
+note). The code described is that of \code{main} at commit 0c03fb7 of 21 December 2026~\cite{bdsm}.
 
 The measurements of Section~\ref{sec:pool-problem} are in ADR-0003, section 3.7; their confirmation on a
 quiet machine is its risk~1. That they were made with the single-precision build is stated in its
@@ -2189,7 +2189,7 @@ single wake per block was granted as the answer to the ADR's question Q3 on 7 De
 The project's records refer to this work by step labels. The executor interface, the job protocol and
 the cluster's parallel step are step P3, divided into P3.1 to P3.6, and the pools are step P6, divided
 into P6.0 to P6.8; both belong to milestone M3, ``Piano v0''. The protocol and the interface were merged
-as 90fec46 (P3.2), the cluster's own job as 224bb9d (P3.3), and the block pool as a14b247 (P6.1). The
+as 775d617 (P3.2), the cluster's own job as 41c9bad (P3.3), and the block pool as ca97b8a (P6.1). The
 real-time pool (P6.2) was under construction on 21 December 2026.
 
 The division between the core and the front ends (Section~\ref{sec:pool-layers}) is section 5.1 of
@@ -2226,7 +2226,7 @@ that they balance are to be measured in steps P3.6 and P4. The return of \code{r
 5.2.
 
 The twelve rules of Table~\ref{tab:pool-rules} were first written down in P3's plan. The error in the
-handling of R12 was found by the check of step P3.2 and repaired in 3ab8b42. The requirement that every
+handling of R12 was found by the check of step P3.2 and repaired in 244207a. The requirement that every
 thread flushes subnormal numbers is in DESIGN.md, and the copy of the floating-point control for each
 participant is item~3 of ADR-0003, section 2.4. The 299 jobs of 300 are from PROGRESS.md, under P3.2, as is
 the failure to link on the Cortex-M7. The limits of the protocol are named at the end of section 5.2, and
@@ -2246,17 +2246,17 @@ Table~\ref{tab:pool-escapes} are item (e) of the note on the pools. The version 
 macOS machines is recorded in PROGRESS.md, under P6.1.
 
 The block pool (Section~\ref{sec:pool-block}) was built in step P6.1, and the entry on that step in
-PROGRESS.md is the source of its numbers. The slots at the wrap of \emph{seq} were corrected in 9f75574.
+PROGRESS.md is the source of its numbers. The slots at the wrap of \emph{seq} were corrected in c4bd02b.
 The errors D6a and D6b were planted by the check of step P3.2. The spin cap of 50~ms is a proposal of
 P6's plan, which step P6.2 is to settle, and the 2~ms of the offline pool are item (j) of the note on
 the pools. The rest rule is item (i) of the same note. It replaces the unconditional park of section 5.3
 of ADR-0003, and the phrase ``one park per block'' in section 5.8 is to be read accordingly. The value
-of \code{rest_min} was changed in afea784. The figure for blocks of 3~$\mu$s was measured on 21 December
+of \code{rest_min} was changed in c2624d8. The figure for blocks of 3~$\mu$s was measured on 21 December
 2026, and the question that it leaves is one for step P6.2. The behavior on Linux was seen in the first
 run of PR~\#20 in continuous integration, on 21 December 2026, and it was decided on the same day that
 step P6.2 is to make the rule exact there. The effect on the macOS machine with 3 processors appeared at
-224bb9d and was taken into account in PR~\#22, merged as 328b571. The offline pool is described in
-section 5.7 of ADR-0003, and the error in its second wake was corrected in 9f4e5ab. The second class of
+41c9bad and was taken into account in PR~\#22, merged as 0c03fb7. The offline pool is described in
+section 5.7 of ADR-0003, and the error in its second wake was corrected in 4719a38. The second class of
 work between blocks is requirement~6 of section 15.
 
 The scheduling-class rule and the classes of Section~\ref{sec:pool-classes} are in section 5.6 of
@@ -2270,7 +2270,7 @@ that \code{bdsm_pool_facts} printed in the job \texttt{build-test (macos-arm64)}
 
 The controls of the test pool (Section~\ref{sec:pool-testpool}) implement what section 7.4 of ADR-0003
 calls elastic participation. The pool was built in step P3.2 and keeps its own mechanics until the end
-of step P3 (P3.6). The two hangs that it found were repaired in 55f1638.
+of step P3 (P3.6). The two hangs that it found were repaired in c583eca.
 
 The preference for the number of threads (Section~\ref{sec:pool-howmany}) is the answer to question Q5
 of ADR-0003, and the budget in two numbers the answer to Q4, both of 7 December 2026. Threads on demand
@@ -2293,10 +2293,10 @@ reported with its one-minute load and its spread. The measures that the stall de
 cap use are item (k) of the note on the pools. On 21 December 2026 it was also decided to split the
 AddressSanitizer job of the continuous integration across two machines (PR~\#21).
 
-Step P6.0 was merged as 5a48ae3 (PR~\#16). It sets \texttt{CMAKE\_OSX\_DEPLOYMENT\_TARGET} to 11.0 for
+Step P6.0 was merged as 4045afb (PR~\#16). It sets \texttt{CMAKE\_OSX\_DEPLOYMENT\_TARGET} to 11.0 for
 every target and tags the wheel \texttt{macosx\_11\_0\_arm64}; under \texttt{-Werror} the warning about
 newer interfaces is an error. The minimum of macOS 11 is the answer to question Q6 of ADR-0003. Step
-P6.1 was merged as a14b247 (PR~\#20). The independent check of this step found two errors in the code, the
+P6.1 was merged as ca97b8a (PR~\#20). The independent check of this step found two errors in the code, the
 length of the shortest park that counts and the shared slot at the wrap of the block's number, and each was
 repaired together with a test that fails without the repair. The steps that follow the pools are A7 (the piano through
 \code{bdsmrender}), A8 (the budgets) and A9 (the plugin on the piano) of milestone M3. The thread pools of

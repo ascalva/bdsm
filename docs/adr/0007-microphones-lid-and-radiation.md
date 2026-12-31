@@ -765,7 +765,7 @@ clearing them would take too long.
 
 ## 10. Text for DESIGN.md
 
-DESIGN.md has carried this text since 2026-12-23. The line numbers are those of `main` at 38d15c4, before the change.
+DESIGN.md has carried this text since 2026-12-23. The line numbers are those of `main` at ec0a184, before the change.
 
 | Line | New text | Question |
 | --- | --- | --- |

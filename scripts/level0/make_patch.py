@@ -25,9 +25,9 @@ and its fused step (2), each followed by one fold (7) of whether the segment's p
 ModalBank's fused passes, its free pass (3) and its apply (4); and its generic passes, a board's
 (5, 6). Each hashes q, v and dv mode by mode, then the flows, so trees whose columns are laid out
 differently give the same digests for the same values. Two lines of context keep each hunk off the
-lines the negated columns renamed, so the patch applies to the trees before them too (9eff653).
+lines the negated columns renamed, so the patch applies to the trees before them too (5c6a18b).
 
-kernel_digest.contiguous.patch, for trees whose StringLayout keeps contiguous columns (e1d1bd1 and
+kernel_digest.contiguous.patch, for trees whose StringLayout keeps contiguous columns (144126d and
 before), is not made here: those trees do not change. Its kernel_digest.hpp is this one's
 pointer-only form, hashing the same values in the same order; a change to the hash goes in both.
 Its accumulators stay plain integers: those trees run no kernel on more than one thread, and the

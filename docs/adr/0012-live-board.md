@@ -1013,7 +1013,7 @@ multiply-adds instead of 19,600. When the dampers have come to rest, a new inver
 
 ## Appendix B: the sentences that change
 
-Line numbers are those of `main` at 38d15c4. In the ADRs the old sentences stay, and the new text is added beside them
+Line numbers are those of `main` at ec0a184. In the ADRs the old sentences stay, and the new text is added beside them
 as a dated note, as earlier amendments were.
 
 All of this was put into the documents on 2026-12-23, except two things:

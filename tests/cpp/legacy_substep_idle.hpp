@@ -1,5 +1,5 @@
 #pragma once
-// A frozen copy of the A6 idle commit's passes over a group string's modes as 947a227 ran them
+// A frozen copy of the A6 idle commit's passes over a group string's modes as 0fd9e5c ran them
 // (core/include/bdsm/junctions/cluster_substep.hpp there), the reference of test_substep_idle.cpp:
 //   - fused_idle, an engaged dashpot's pass: scalar code written for the compiler's vectorizer,
 //     four lanes (mode 4i + l on lane l) combined as (a0 + a1) + (a2 + a3), on contiguous columns
