@@ -29,6 +29,7 @@
 
 #include "engine_processor.hpp"
 #include "grand_full_fixture.hpp"
+#include "parts.hpp"
 #include "piano_editor.hpp"
 #include "piano_plugin.hpp"
 #include "plugin_grand_fixture.hpp"
@@ -41,6 +42,7 @@ using bdsm::PianoModel;
 using bdsm::engine::plan_of;
 using bdsm::engine::usual_rig;
 using bdsm::engine::piano::Soundboard;
+using bdsm::plugin::piano::Part;
 using bdsm::plugin::test::child;
 using bdsm::plugin::test::Log;
 using bdsm::plugin::test::param;
@@ -278,13 +280,13 @@ TEST_CASE("BDSM Piano's metal in the bass: in a project", "[plugin][grand][board
 // The window
 // ===========================================================================================================
 
-// Claim: the switch at the top is the host's parameter, both ways, and lies there to be used only where the
-// project asks for the full board; on the two others it is grey, and keeps its position. Method: the box
-// beside it, by hand, and the parameter.
+// Claim: the switch among the strings' controls is the host's parameter, both ways, and lies there to be used
+// only where the project asks for the full board; on the two others it is grey, and keeps its position.
+// Method: the menu among the soundboard's controls, by hand, and the parameter.
 TEST_CASE("BDSM Piano's metal in the bass: in the window", "[plugin][grand][window][metal]") {
   Window w;
-  auto& metal = child<juce::ToggleButton>(w.editor, "The metal in the bass");
-  auto& board = child<juce::ComboBox>(w.editor, "What the strings stand on");
+  auto& metal = child<juce::ToggleButton>(w.editor.strings(), "The metal in the bass");
+  auto& board = child<juce::ComboBox>(w.editor.column(Part::board), "What the strings stand on");
   for (const Soundboard which : {Soundboard::simplified, Soundboard::live, Soundboard::full}) {
     CAPTURE(static_cast<int>(which));
     board.setSelectedItemIndex(static_cast<int>(which), juce::sendNotificationSync);

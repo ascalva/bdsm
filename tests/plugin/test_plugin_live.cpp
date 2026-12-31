@@ -42,11 +42,11 @@
 //   BDSM_LIVE_CHAIN       set: some 3 us of steady work after each block, which tell the core's clock
 //   BDSM_LIVE_CORES       set: on which cores each group of threads was as its blocks began, counted by four:
 //                         on an M2 Pro 0 to 3 are the slow ones, 4 to 7 and 8 to 11 the two fast clusters
-//   BDSM_LIVE_TUNINGS     another tuning every so many seconds (0: none), as a hand at the window's strip
+//   BDSM_LIVE_TUNINGS     another tuning every so many seconds (0: none), as a hand at the window's column
 //                         asks for it: the blocks beside a thread that makes a piano. A line for each says
 //                         when it was asked for and when it was there, on the trace's clock
-//   BDSM_LIVE_LOOKS       set: a window looks at the strings some 30 times a second, as on the sheet "strings
-//                         and tuning", and the audio thread reads partials after its blocks
+//   BDSM_LIVE_LOOKS       set: a window looks at the strings some 30 times a second, as BDSM Piano's does
+//                         while it is open, and the audio thread reads partials after its blocks
 //                         (partial_watch.hpp)
 //   BDSM_LIVE_TRACE       a file for a line per block: when it began [s], its messages, what it took of its
 //                         period, read at its end the audio thread's core and that core's clock [MHz], and

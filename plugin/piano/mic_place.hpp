@@ -1,14 +1,16 @@
 #pragma once
 // -- Plugin / MicPlace: a microphone's place as a drawing measures it, and how a hand changes it ------------
 // OBJECT:    measured() and placed(), a place in the piano's frame as three measures from the piano, and
-//            back; mm_text() and meters_of(), a measure in words, and back; settled() and moved_to(), a place
-//            that a hand gives, made one that a microphone may have, with its partner moved along.
+//            back; mm_text() and meters_of(), a measure in words, and back; within(), the space around a
+//            piano in which microphones may be; settled() and moved_to(), a place that a hand gives, made one
+//            that a microphone may have, with its partner moved along.
 // INVARIANT: every place that a hand gives, with the mouse or as a number, goes through moved_to(), so it is
-//            in whole millimeters, or the nearest one that is allowed; what a person types is never taken for
-//            another number than it says: what cannot be read changes nothing.
-// ENFORCED:  test: test_plugin_window.cpp ("... a typed number", "... a hand moves a microphone").
-// SEE:       mic_rig.hpp (the frame); mic_setup.hpp (what a link means); mic_view.hpp and mic_strip.hpp
-//            (where these measures stand); mic_builder.hpp (where a microphone may be).
+//            in whole millimeters, or if none may be there the nearest place where one may; what a person
+//            types is read as the number that it says, or not at all.
+// ENFORCED:  test: test_plugin_window.cpp ("... a length in words", "... a hand moves a microphone", "... a
+//            microphone stays where it may be").
+// SEE:       mic_rig.hpp (the frame); mic_setup.hpp (what a link means); mic_column.hpp and stage.hpp (where
+//            these measures stand, and where a hand moves a microphone); mic_builder.hpp (where one may be).
 //
 // The frame that the sound is computed in begins at the soundboard's corner. Nobody can lay a ruler there. A
 // drawing measures from what one can see:
@@ -45,6 +47,10 @@ using Allowed = std::function<output::Vec3(output::Vec3)>;
 /// length.
 [[nodiscard]] std::optional<double> meters_of(const juce::String& text);
 
+/// The nearest place to `place` in the space around this piano for which the sound can be computed
+/// (mic_builder.hpp: five meters beyond the board, four over it, and down to the floor). For whoever has no
+/// engine to ask; the engine also knows the strings, the lid and the case.
+[[nodiscard]] output::Vec3 within(output::Vec3 place, const engine::PianoPlan& plan) noexcept;
 /// `place` in whole millimeters, or if no microphone may be there the nearest place where one may.
 [[nodiscard]] output::Vec3 settled(output::Vec3 place, const Allowed& allowed);
 /// `from` with microphone `mic` at `place`, settled; its partner has gone the same way, if they are linked.

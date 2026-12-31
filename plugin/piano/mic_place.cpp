@@ -6,9 +6,12 @@
 
 #include "mic_place.hpp"
 
+#include <algorithm>
 #include <cmath>
 
-#include "piano_lines.hpp"
+#include "bdsm/output/mic_builder.hpp"
+
+#include "grand_shape.hpp"
 
 namespace bdsm::plugin::piano {
 
@@ -16,11 +19,11 @@ using output::Vec3;
 
 /// The case's side is the rim's thickness outside of the board's.
 Vec3 measured(Vec3 place, const engine::PianoPlan& plan) noexcept {
-  return {place.x - plan.strike_m, place.y + PianoLines::kRim, place.z};
+  return {place.x - plan.strike_m, place.y + kRimM, place.z};
 }
 /// The same, the other way.
 Vec3 placed(Vec3 measures, const engine::PianoPlan& plan) noexcept {
-  return {measures.x + plan.strike_m, measures.y - PianoLines::kRim, measures.z};
+  return {measures.x + plan.strike_m, measures.y - kRimM, measures.z};
 }
 
 /// With a minus sign, not a hyphen.
@@ -54,18 +57,38 @@ Vec3 rounded(Vec3 a, double steps) noexcept {
   return {one(a.x), one(a.y), one(a.z)};
 }
 
+namespace {
+
+constexpr double kMillimeters = 1.0e3, kMicrometers = 1.0e6;  ///< how fine a place is: steps in a meter
+
 /// The nearest allowed place has any number of digits: a micrometer is enough of them.
-Vec3 settled(Vec3 place, const Allowed& allowed) {
-  const Vec3 wish = rounded(place, 1000.0), there = allowed(wish);
-  return there == wish ? wish : rounded(there, 1.0e6);
+Vec3 settled_by(Vec3 place, double steps, const Allowed& allowed) {
+  const Vec3 wish = rounded(place, steps), there = allowed(wish);
+  return there == wish ? wish : rounded(there, kMicrometers);
 }
 
-/// The partner goes the way that the first one has gone in the end, not the one that the hand had in mind.
+}  // namespace
+
+/// The floor is a number in the air's file, 78 cm under the board, and no microphone comes nearer to it than
+/// 8 cm. Without that file it is this, a little lower.
+Vec3 within(Vec3 place, const engine::PianoPlan& plan) noexcept {
+  constexpr double kFar = output::MicBuilder::kFar, kHigh = output::MicBuilder::kHigh, kLow = -0.9;
+  return {std::clamp(place.x, -kFar, plan.long_m + kFar), std::clamp(place.y, -kFar, plan.wide_m + kFar),
+          std::clamp(place.z, kLow, kHigh)};
+}
+
+/// What a hand sets is a whole number of millimeters.
+Vec3 settled(Vec3 place, const Allowed& allowed) { return settled_by(place, kMillimeters, allowed); }
+
+/// The partner goes the way that the first one has gone in the end, not the one that the hand had in mind. If
+/// that one lies at the edge of where it may be, and so between two millimeters, the partner may too: both
+/// then lie on the same height over the board.
 MicSetup moved_to(const MicSetup& from, int mic, Vec3 place, const Allowed& allowed) {
   MicSetup to = from;
   const Vec3 is = settled(place, allowed), way = is - from.stand(mic).at.place;
+  const double steps = is == rounded(is, kMillimeters) ? kMillimeters : kMicrometers;
   to.both(mic, [&](engine::MicStand& s, int m) {
-    s.at.place = m == mic ? is : settled(s.at.place + way, allowed);
+    s.at.place = m == mic ? is : settled_by(s.at.place + way, steps, allowed);
   });
   return to;
 }

@@ -14,6 +14,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "mic_place.hpp"
 #include "piano_editor.hpp"
 
 #if defined(BDSM_PIANO_HAS_LIVE_BOARD)
@@ -25,7 +26,7 @@ namespace bdsm::plugin::piano {
 namespace {
 
 /// The looks as a state has them, in Style's order.
-constexpr std::array<const char*, 2> kStyleNames{"blueprint", "paper"};
+constexpr std::array<const char*, 2> kStyleNames{"black", "white"};
 
 }  // namespace
 
@@ -481,8 +482,10 @@ std::optional<output::MicHeard> GrandProcessor::heard(int mic) {
   return now;
 }
 
-/// The engine's answer, if there is one.
+/// The engine's answer, if there is one. Without microphones that play there is none, and a hand that points
+/// near the picture's horizon means a place hundreds of meters away.
 output::Vec3 GrandProcessor::allowed(output::Vec3 place) {
+  place = within(place, engine::plan_of(model()));
   (void)between_prepares([&] {
     if (const bdsm::engine::GrandMicrophones* const there = concrete_engine().microphones(); there != nullptr)
       place = there->allowed(place);
@@ -542,7 +545,7 @@ void GrandProcessor::take_from_state(const juce::DynamicObject& state) {
     maker_.forget();
   }
   const juce::String look = state.getProperty("window").getProperty("look", {}).toString();
-  set_style(look == kStyleNames[1] ? Style::paper : Style::blueprint);
+  set_style(look == kStyleNames[1] || look == "paper" ? Style::white : Style::black);
 }
 
 }  // namespace bdsm::plugin::piano
