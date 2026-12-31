@@ -232,6 +232,83 @@ compiles.
 stands still for more than a tenth of a second costs the workers their class. In the plug-in `poll()` gives it back; the test never called it and waited 30 s in
 vain. With the host's thread stopped eight times a run the old test failed in 29 of 40 runs, the mended one in none of 60.
 
+### The metal in the bass, live (ADR-0009, section 4.6) — PR #166
+
+A string that swings far is stretched by its own swing, and the pull inside it rises and falls with it. In the bass that makes the metal of a hard blow, from C3
+up a hard note begins a little sharp. The full piano on the live board can have this now: `FullPianoPlan::metal`, **off by default**, only with `along`
+(PR #156). Without it every bit is as before. Approved by the owner on 30 December 2026 (ADR-0009, Q10). The plug-in does not use it yet; its switch comes next.
+
+**What:** a loud string goes through each block of 32 samples a second time, now with its stretch: a kick at every sample's edge, the exact motion in between
+(`junctions/loud_string`). `junctions/loud_key` finds who is loud, tells it beforehand how the bridge will move, and keeps a ledger: after a block a string
+holds no more than it held before and the bridge brought. Keys that are struck at once are asked before the board closes its loop, not after it
+(`LoopStrings::Asks::ahead`): the blocks that have most to do then close it once instead of twice.
+
+**Few loud strings.** Every loud string costs a pass, and in dense music 53 of them took nearly a millisecond a block on one thread. The ear needs fewer. A
+string whose stretch pulls 15 dB less than the loudest one's now keeps only the mean of its stretch: it leans on the bridge by that much and its partials glide
+ahead as the pull asks, which takes no energy and a fiftieth of a pass. So it keeps its pitch, and what it loses is its growl, which the louder ones cover. All
+passes of a block together may take 0.2 ms on one core; strings under a hammer come first, then the loudest.
+
+| against a piano with a pass for every string, dB rms in thirds of an octave, 125 Hz to 8 kHz, in quarter seconds | dense piece, 211 cm | 274 cm | some bars of music, 211 | twenty keys at full force, 211 |
+| --- | --- | --- | --- | --- |
+| down to 30 dB below the loudest, the others not stretched | 0.83 | 0.52 | 1.20 | 0.00 |
+| down to 15 dB, the others not stretched | 1.63 | 1.15 | 2.51 | |
+| **down to 15 dB, the others keep the mean** | 0.62 | 0.36 | 0.59 | 0.03 |
+| **and with the bound on all passes: as it is now** | 0.76 | 0.49 | 0.59 | 0.20 |
+| for comparison, every key one step of velocity harder | 0.64 | 0.44 | 0.60 | |
+| the whole piano's work now, of what it was at 30 dB | 81 % | 78 % | 92 % | 90 % |
+
+**How close:** one blow of 6 m/s against the exact form, third octaves from 125 Hz to 4 kHz, at the most: A0 0.8 dB, E1 0.2, C2 0.7, C3 0.5 (without any metal
+9, 7, 6 and 2; A0's and C2's are the full live board's own error at 3 to 4 kHz). Four blows half a second apart, 125 Hz to 8 kHz, root mean square after blow 1
+to 4: A0 0.9 0.7 0.9 1.3, E1 0.4 0.5 0.6 0.9, C2 0.6 0.6 0.7 1.2, C3 0.4 0.7 1.0 1.0. The exact form differs from itself by about as much if the hammer is one
+step of MIDI velocity faster, and by 2.0 to 4.1 dB if the later blows fall 0.7 ms later.
+
+**Several keys at once:** what the strings of other keys pull anew in a block a pass does not know in time. The forces on the bridges are 2.5 % off by that in a
+dense piece and 0.2 to 0.3 % with ten or twenty keys struck at once at full force. A C7 and a C8 struck hard twelve times in the pedal differ from a careful
+reckoning by 0.8 and 1.7 dB rms in 33 ms, about as much as that one from itself with blows 2 ms later, and by 0.1 dB in the mean over the later blows.
+
+**Energy:** with the metal no block of the whole piano ends with more than it began with, blows apart: ten seconds with 348 wild blows, a minute with 373 hard
+ones on A0 to C2, six seconds with 132 at full force from C7 to C8, 114,375 blocks in all. The ledgers took 0.06, 0.25 and 0.7 % of what the blows had brought.
+
+**Benchmarks,** µs a block of 32 on one thread, an M2 Pro: all strings of a key, struck and calm, without the metal: A0 6.9 and 2.4, C2 13.8 and 4.3, C4 15.8
+and 3.0, C6 16.0 and 1.5; with it: 30.0 and 24.4, 39.9 and 29.6, 28.7 and 18.3, 24.3 and 13.7.
+
+**Time:** the whole piano of 211 cm on an M2 Pro with `bdsm_threads`, six real-time threads, four microphones, compilers and tests of other work at low priority
+beside it, the three ways by turns, four runs each (30 December, before PR #165):
+
+| the longest of 12,000 buffers, % of its time | neither rods nor metal | rods | rods and metal |
+| --- | --- | --- | --- |
+| dense piece, buffers of 128 samples | 38 | 50 | 49 |
+| twenty keys at velocity 127, the pedal halfway, 128 | 49 | 59 | 63 |
+| dense piece, 256 | 49 | 60 | 63 |
+| twenty keys, 256 | 68 | 76 | 79 |
+
+None was late. With the limit at 30 dB and no bound the last column was 52, 64, 74 and 81. In the plug-in, both grands, with PR #165 and the switch:
+
+| % of the time that the music lasts, or of a buffer's | 211 cm, neither | 211 cm, both | 274 cm, neither | 274 cm, both |
+| --- | --- | --- | --- | --- |
+| all work, dense piece | 44.0 | 62.8 | 55.8 | 77.1 |
+| all work, twenty keys | 56.8 | 73.0 | 66.2 | 92.2 |
+| the longest buffer, dense piece, 128 | 37 | 46 | 46 | 51 |
+| dense piece, 256 | 43 | 58 | 52 | 70 |
+| twenty keys, 128 | 43 | 61 | 58 | 109 |
+| twenty keys, 256 | 64 | 73 | 68 | 87 |
+| all 88 keys at once, 128 | 71 | 139 | 88 | 161 |
+
+After a run's first second none came late but with all 88 keys at once and with the twenty keys on the grand of 274 cm (5 of 14,250 at 128); a minute of the
+dense piece at 128 took 43 and 51 % at the longest. **All 88 keys at once do not fit** with the metal, on either grand; on the one of 211 cm about two buffers
+of 128 are late after each such blow. With the rods alone none is, 95 % at the longest.
+
+**Tests:** with PR #165 merged in, 1,885 of the core on this Mac (6 more leave themselves out: 5 need the tables of record, 1 a debug build) and 1,748 in
+Python. With the metal off the sound is bit for bit what it was. A pass is held against the same string with every sum written out, and strings and board
+together against a solution of both in every sample (agreement 1e-13); a string whose end gives way never holds more than at the beginning; no block of a key
+leaves it more than it had and the bridge and the blows brought. One comparison failed on Linux at first: it drew its string with `std::normal_distribution`,
+which every library works out in its own way, and Linux drew one so loud that the pass counted as run away and gave nothing. The test has a bell curve of its
+own now, the same everywhere, and says so if its string is too loud.
+
+**To listen to:** `artifacts/metal/listen/metal-from-the-core.wav` (46 s): a low note, a chord and a few bars without and with the metal, then four hard blows
+on C2, exact form and live form. `artifacts/metal/listen/few-loud-strings.wav` (55 s): a few bars with every string stretched, with the 30 dB, as it is now;
+then the dense piece the same way and with the bound. The times are in the `.txt` beside each.
+
 ### The pool keeps all its threads when they are needed most (ADR-0003, 5.2's P6 note) — PR #165
 
 Two rules of the thread pool did harm as soon as a piano's work filled nearly all of the time. It showed first on the concert grand with the metal in the bass,
